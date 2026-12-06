@@ -46,6 +46,10 @@ conn.execute("""CREATE TABLE IF NOT EXISTS users (
 conn.commit()
 conn.close()
 
+# Render's free instance has very limited CPU and memory. Keep TensorFlow's
+# thread pools small so inference does not compete with Flask's worker threads.
+tf.config.threading.set_intra_op_parallelism_threads(1)
+tf.config.threading.set_inter_op_parallelism_threads(1)
 model = tf.keras.models.load_model(os.path.join(BASE, "cropguard_full.keras"))
 with open(os.path.join(BASE, "cropguard_labels.json")) as f:
     labels = json.load(f)
@@ -212,7 +216,9 @@ def predict():
 
     x = np.expand_dims(np.asarray(img, dtype=np.float32), 0)
     try:
-        probs = np.asarray(model.predict(x, verbose=0)[0], dtype=np.float64)
+        # Calling the model directly avoids the tf.data adapter overhead of
+        # model.predict(), which is costly on small hosted instances.
+        probs = np.asarray(model(x, training=False)[0], dtype=np.float64)
     except Exception:
         app.logger.exception("Crop disease prediction failed")
         return jsonify(error="The server could not analyze this photo. Please try again later."), 500
