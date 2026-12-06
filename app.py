@@ -6,6 +6,7 @@ from PIL import Image
 import tensorflow as tf
 from flask import Flask, request, jsonify, session, redirect, Response
 from werkzeug.security import generate_password_hash, check_password_hash
+from google import genai
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 PRODUCTION = os.environ.get("PRODUCTION") == "1"
@@ -59,6 +60,12 @@ if output_count != len(labels):
 
 DUMMY_HASH = generate_password_hash("not-a-real-password")
 FAILS = defaultdict(list)
+EXPLAIN_CALLS = defaultdict(list)
+EXPLAIN_WINDOW_SECONDS, EXPLAIN_MAX_CALLS = 900, 8
+CROP_NAMES = {
+    "rice": "Rice", "maize": "Maize", "tomato": "Tomato",
+    "arecanut": "Arecanut", "ragi": "Ragi",
+}
 
 def client_ip():
     forwarded = request.headers.get("X-Forwarded-For", "")
@@ -212,6 +219,58 @@ def predict():
     return jsonify(results=[
         {"label": labels[i], "confidence": round(float(probs[i]), 3)} for i in top
     ])
+
+@app.route("/api/explain", methods=["POST"])
+def explain_scan():
+    user = current_user()
+    if not user:
+        return jsonify(error="Please sign in."), 401
+
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        return jsonify(error="AI explanations are not configured yet. Add GEMINI_API_KEY in the app's environment settings."), 503
+
+    now = time.time()
+    user_id = user["id"]
+    EXPLAIN_CALLS[user_id] = [t for t in EXPLAIN_CALLS[user_id] if now - t < EXPLAIN_WINDOW_SECONDS]
+    if len(EXPLAIN_CALLS[user_id]) >= EXPLAIN_MAX_CALLS:
+        return jsonify(error="You've requested several explanations. Please wait 15 minutes and try again."), 429
+
+    body = request.get_json(silent=True) or {}
+    crop_key = body.get("crop")
+    label = body.get("label")
+    confidence = body.get("confidence")
+    if crop_key not in CROP_NAMES or not isinstance(label, str) or label not in labels:
+        return jsonify(error="The crop or scan result is not recognized."), 400
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
+        return jsonify(error="The scan confidence is invalid."), 400
+
+    language = "Kannada" if body.get("language") == "kn" else "English"
+    prompt = (
+        "You are AgriAI, a careful agricultural education assistant. Explain this screening result "
+        f"in {language}, using short, simple sentences. Crop: {CROP_NAMES[crop_key]}. "
+        f"Model result: {label}. Model confidence: {round(float(confidence) * 100)}%. "
+        "Say this is a screening result, not a confirmed diagnosis. Give a brief plain-language meaning, "
+        "two safe non-chemical checks or care steps, and when to consult a local agricultural officer. "
+        "Do not name pesticides or fungicides, give chemical doses, or invent weather, location, or causes. "
+        "Keep the answer under 100 words."
+    )
+
+    try:
+        client = genai.Client(api_key=api_key)
+        result = client.interactions.create(
+            model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
+            input=prompt,
+        )
+        explanation = (result.output_text or "").strip()
+        if not explanation:
+            return jsonify(error="The AI could not create an explanation. Please try again."), 502
+    except Exception:
+        app.logger.exception("AI scan explanation request failed")
+        return jsonify(error="The AI explanation service is unavailable. Please try again later."), 502
+
+    EXPLAIN_CALLS[user_id].append(now)
+    return jsonify(explanation=explanation)
 
 if __name__ == "__main__":
     app.run(port=int(os.environ.get("PORT", 5001)))

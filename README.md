@@ -1,7 +1,7 @@
 # AgriAI – Smart Agriculture Project
 
 ## Contents
-- `app.py`: Flask backend, SQLite registration/login, protected dashboard and `/predict` endpoint.
+- `app.py`: Flask backend, SQLite registration/login, protected dashboard, `/predict` endpoint and optional AI scan explanations.
 - `login.html`: sign-in and registration page.
 - `CropGuard_v4.html`: upgraded AgriAI dashboard (five crops, scan flow, calculators, library, alerts, location and support panels).
 - `cropguard_full.keras`: supplied trained Keras model.
@@ -31,9 +31,12 @@ The app stores accounts in SQLite. Render's default service filesystem is tempor
    - `CROPGUARD_DB=/var/data/users.db`
    - `PRODUCTION=1`
    - `SECRET_KEY` set to a long, random secret value (keep it out of GitHub).
+   - `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com/app/apikey) to enable AI scan explanations (optional; keep it out of GitHub).
 3. Set the service start command to `gunicorn app:app`.
 
 Only files written under the disk's mount path persist. Free web services cannot attach persistent disks. Render Postgres is an alternative for relational data, but its free databases expire after 30 days; choose a paid database for long-term account storage. See [Render's storage guide](https://render.com/docs/disks) and [free plan limits](https://render.com/docs/free).
+
+The app uses the existing disease model for predictions. When `GEMINI_API_KEY` is set, the **Explain this scan** button sends only the crop name, predicted label, and confidence to Gemini; it does not send the uploaded photo. The optional model name can be changed with `GEMINI_MODEL` (defaults to `gemini-3.8-flash`).
 
 ## Important notes
 - Keep `app.py`, `CropGuard_v4.html`, `login.html`, `cropguard_full.keras`, and `cropguard_labels.json` in the same folder.

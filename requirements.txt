@@ -3,3 +3,4 @@ gunicorn
 tensorflow-cpu
 pillow
 numpy
+google-genai

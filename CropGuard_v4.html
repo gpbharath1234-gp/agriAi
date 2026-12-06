@@ -42,6 +42,7 @@ h2{font-size:1.05rem;margin:0 0 14px;letter-spacing:.1px}
 .rate.wide{width:100%;text-align:left}
 .note{font-size:.82rem;color:var(--muted);margin:10px 0 0}
 .error{background:#fdecec;color:var(--red);border-radius:12px;padding:12px;font-size:.92rem;margin-top:12px}
+.ai-explanation{background:#eaf5eb;border-radius:12px;padding:14px;margin-top:12px;line-height:1.55;white-space:pre-wrap}
 
 /* Viewfinder with animated scan line */
 .viewfinder{position:relative;aspect-ratio:4/3;border-radius:var(--r);background:linear-gradient(160deg,#16301c,#2b5a36);overflow:hidden;display:grid;place-items:center;cursor:pointer}
@@ -415,10 +416,40 @@ function showResult(data, crop) {
       </div>
       <div class="others">Other possibilities: ${others}</div>
     </div>
+    <div class="row"><button class="btn ghost" id="explainBtn">✨ Explain this scan</button></div>
+    <div id="explainOut" class="ai-explanation" aria-live="polite"></div>
     <div class="row">
       <button class="btn ghost" onclick="again()">Scan again</button>
       <button class="btn" id="shareBtn">Share result</button>
     </div>`;
+  $("explainBtn").onclick = async () => {
+    const button = $("explainBtn"), output = $("explainOut");
+    button.disabled = true;
+    button.textContent = "Preparing explanation…";
+    output.textContent = "";
+    output.classList.remove("error");
+    try {
+      const response = await fetch("/api/explain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          crop,
+          label: top.label,
+          confidence: top.confidence,
+          language: document.documentElement.lang === "kn" ? "kn" : "en"
+        })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not prepare an explanation.");
+      output.textContent = result.explanation;
+    } catch (error) {
+      output.textContent = error.message || "The AI explanation service is unavailable. Please try again later.";
+      output.classList.add("error");
+    } finally {
+      button.disabled = false;
+      button.textContent = "✨ Explain this scan";
+    }
+  };
   $("shareBtn").onclick = () => {
     const text = `AgriAI: ${pretty(top.label)} (${pct}% confidence) on ${CROPS[crop].name}`;
     if (navigator.share) navigator.share({ title: "AgriAI result", text }).catch(() => {});
