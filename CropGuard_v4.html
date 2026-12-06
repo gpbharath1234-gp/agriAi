@@ -377,11 +377,10 @@ function gauge(pct, warn) {
 }
 
 function adviceFor(label) {
-  if (label.endsWith("healthy")) return ["Plant looks healthy. Keep monitoring weekly.", "Maintain balanced fertiliser and good drainage."];
-  return ["Remove and destroy badly affected leaves or parts.",
-          "Avoid wetting leaves; water at the base in the morning.",
-          "Use a fungicide or treatment approved for this crop, and follow the label dose.",
-          "Confirm with your local agriculture officer before spraying."];
+  if (label.endsWith("healthy")) return ["The photo looks healthy to the model. Keep checking the plant regularly.", "Use balanced fertiliser and avoid waterlogging."];
+  return ["Check both sides of the leaves and compare with other plants nearby.",
+          "Remove badly affected leaves only if it is practical, and clean tools afterward.",
+          "Avoid getting leaves wet when watering; ask a local agriculture officer before choosing any treatment."];
 }
 
 function showResult(data, crop) {
@@ -410,8 +409,9 @@ function showResult(data, crop) {
     <div class="result">
       ${gauge(pct, false)}
       <div class="txt">
-        <div class="k">Likely condition · ${CROPS[crop].name}</div>
+        <div class="k">Possible condition · ${CROPS[crop].name}</div>
         <h3>${pretty(top.label)}</h3>
+        <p class="note">This is an AI screening result, not a confirmed diagnosis. Check the plant and ask a local agriculture officer before treating it.</p>
         <ul>${adviceFor(top.label).map(a => `<li>${a}</li>`).join("")}</ul>
       </div>
       <div class="others">Other possibilities: ${others}</div>
