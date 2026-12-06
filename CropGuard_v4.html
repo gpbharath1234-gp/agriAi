@@ -160,7 +160,7 @@ body.desk .hero-big{font-size:1.5rem;font-weight:800;margin:0 0 6px}
     <div class="card" style="margin-top:16px">
       <h2>Market snapshot</h2>
       <div id="homeMarket"></div>
-      <p class="note">Sample rates. Update them in Market.</p>
+      <p class="note">Shared indicative rates. Check the listed date and source before making decisions.</p>
     </div>
   </section>
 
@@ -196,16 +196,17 @@ body.desk .hero-big{font-size:1.5rem;font-weight:800;margin:0 0 6px}
     <div class="card">
       <h2>Market rates · per quintal</h2>
       <div id="rates"></div>
-      <div style="margin-top:14px">
+      <div id="marketEditor" class="hidden" style="margin-top:14px">
         <input class="rate wide" id="rateDate" type="date" aria-label="Rates as of">
         <input class="rate wide" id="rateSource" style="margin-top:8px" placeholder="Source or market, e.g. Hubballi APMC">
-      </div>
-      <div class="row">
-        <button class="btn" id="saveRates">Save rates</button>
-        <button class="btn ghost" id="resetRates">Reset</button>
+        <div class="row">
+          <button class="btn" id="saveRates">Save shared rates</button>
+          <button class="btn ghost" id="resetRates">Reset to sample rates</button>
+        </div>
       </div>
       <p class="note" id="rateStatus"></p>
-      <p class="note">Defaults are placeholders, not verified prices. Enter today's rate for your market (for example from Agmarknet) and record the source.</p>
+      <p class="note hidden" id="marketReadOnly">Rates are read-only for this account. The project owner maintains the shared rates.</p>
+      <p class="note">Rates are indicative and may not match your local market. Verify them with the listed source before making decisions.</p>
     </div>
   </section>
   <!-- FARMING TOOLS -->
@@ -239,6 +240,7 @@ body.desk .hero-big{font-size:1.5rem;font-weight:800;margin:0 0 6px}
     <div class="card"><h2>📚 Agriculture library</h2><p class="muted">Keep local crop calendars, package-of-practice guides, soil-test reports and government scheme documents here. Add verified regional resources before field use.</p></div>
     <div class="card"><h2>📍 Location & nearby services</h2><p class="muted">Share your location only when you choose. You can also enter your village or PIN code manually.</p><input class="rate wide" id="manualLocation" placeholder="Village / taluk / PIN code"><div class="row"><button class="btn" onclick="saveLocation()">Save location</button><button class="btn ghost" onclick="useLocation()">Use my location</button></div><p id="locationOut" class="note" aria-live="polite"></p><div class="row"><a class="btn ghost" style="text-align:center;text-decoration:none" href="https://maps.google.com" target="_blank" rel="noopener">Open Google Maps</a></div></div>
     <div class="card"><h2>☎ Help & contact</h2><p class="muted">For urgent crop issues, contact your nearest Krishi Vigyan Kendra (KVK), agriculture department or university extension service. Add your institution/team contact details before deployment.</p></div>
+    <div class="card"><h2>Project contributors</h2><ol class="muted"><li>Bharath</li><li>Balraj</li><li>Basavanagowda</li></ol></div>
   </section>
 </main>
 
@@ -263,7 +265,6 @@ const CROPS = {
   ragi:     {name:"Ragi", icon:"🌿", season:"Kharif (Jun–Jul)", soil:"Red loam, light soils", water:"Low; drought tolerant", price:4000,
              diseases:["Mottle","Smut","Downy mildew","Wilt","Healthy"]}
 };
-const PRICE_KEY = "cropguard_prices_v1";
 const RECENT_KEY = "cropguard_recent_v1";
 const VIEW_KEY = "cropguard_view";
 
@@ -271,6 +272,7 @@ const $ = id => document.getElementById(id);
 const pretty = s => s.replace(/_/g, " ");
 const fmt = n => "₹ " + Number(n).toLocaleString("en-IN");
 let cropKey = "rice", file = null;
+let marketRates = null, canUpdateMarket = false;
 
 $("greet").textContent = (h => h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening")(new Date().getHours());
 
@@ -330,30 +332,70 @@ function renderRecent() {
       <span class="muted">${r.pct}%</span></div>`).join("")
     : `<p class="muted">No checks yet. Start a scan to see results here.</p>`;
 }
-function savedRates() { try { return JSON.parse(localStorage.getItem(PRICE_KEY)) || {}; } catch (e) { return {}; } }
-function rateOf(k) { const s = savedRates(); return (s.prices && s.prices[k] != null) ? s.prices[k] : CROPS[k].price; }
+function rateOf(k) { return marketRates?.prices?.[k] ?? CROPS[k].price; }
 function renderHomeMarket() {
   $("homeMarket").innerHTML = Object.entries(CROPS).map(([k, c]) =>
     `<div class="item"><span class="who"><span class="dot">${c.icon}</span>${c.name}</span><strong>${fmt(rateOf(k))}</strong></div>`).join("");
 }
 function renderRates() {
-  const s = savedRates();
   $("rates").innerHTML = Object.entries(CROPS).map(([k, c]) =>
     `<div class="item"><span class="who"><span class="dot">${c.icon}</span>${c.name}</span>
-     <input class="rate" type="number" min="0" step="1" data-k="${k}" value="${rateOf(k)}" aria-label="Rate for ${c.name}"></div>`).join("");
-  $("rateDate").value = s.date || new Date().toISOString().slice(0, 10);
-  $("rateSource").value = s.source || "";
-  $("rateStatus").textContent = s.updated ? "Last saved: " + s.updated : "Showing default placeholder rates";
+     ${canUpdateMarket
+       ? `<input class="rate" type="number" min="0" max="10000000" step="1" data-k="${k}" value="${rateOf(k)}" aria-label="Rate for ${c.name}">`
+       : `<strong>${fmt(rateOf(k))}</strong>`}</div>`).join("");
+  $("marketEditor").classList.toggle("hidden", !canUpdateMarket);
+  $("marketReadOnly").classList.toggle("hidden", canUpdateMarket);
+  $("rateStatus").textContent = marketRates
+    ? `Rates dated ${marketRates.date}${marketRates.source ? ` · Source: ${marketRates.source}` : ""}`
+    : "Showing sample rates; no shared rates have been entered yet.";
+  if (canUpdateMarket) {
+    $("rateDate").value = marketRates?.date || new Date().toISOString().slice(0, 10);
+    $("rateSource").value = marketRates?.source || "";
+  }
 }
-$("saveRates").onclick = () => {
+async function loadMarketRates() {
+  try {
+    const response = await fetch("/api/market-rates");
+    if (!response.ok) throw new Error("Could not load shared market rates.");
+    const data = await response.json();
+    marketRates = data.rates;
+    canUpdateMarket = data.can_update;
+  } catch (error) {
+    canUpdateMarket = false;
+    $("rateStatus").textContent = error.message || "Could not load shared market rates.";
+  }
+  renderRates();
+  renderHomeMarket();
+}
+$("saveRates").onclick = async () => {
   const prices = {};
-  document.querySelectorAll("input.rate[data-k]").forEach(i => { const v = parseFloat(i.value); if (!isNaN(v) && v >= 0) prices[i.dataset.k] = v; });
-  const data = { prices, date: $("rateDate").value, source: $("rateSource").value.trim(), updated: new Date().toLocaleString("en-IN") };
-  localStorage.setItem(PRICE_KEY, JSON.stringify(data));
-  renderRates(); renderHomeMarket();
-  $("rateStatus").textContent = "Saved. Last saved: " + data.updated;
+  document.querySelectorAll("input.rate[data-k]").forEach(i => { prices[i.dataset.k] = Number(i.value); });
+  try {
+    const response = await fetch("/api/market-rates", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({prices, date: $("rateDate").value, source: $("rateSource").value.trim()})
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not save rates.");
+    marketRates = data.rates;
+    renderRates(); renderHomeMarket();
+    $("rateStatus").textContent = "Shared rates saved for everyone.";
+  } catch (error) {
+    $("rateStatus").textContent = error.message || "Could not save rates.";
+  }
 };
-$("resetRates").onclick = () => { localStorage.removeItem(PRICE_KEY); renderRates(); renderHomeMarket(); };
+$("resetRates").onclick = async () => {
+  try {
+    const response = await fetch("/api/market-rates", {method: "DELETE"});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not reset rates.");
+    marketRates = null;
+    renderRates(); renderHomeMarket();
+    $("rateStatus").textContent = "Shared rates reset to sample prices.";
+  } catch (error) {
+    $("rateStatus").textContent = error.message || "Could not reset rates.";
+  }
+};
 
 /* ----- Photo and analysis ----- */
 function setFile(f) {
@@ -507,6 +549,7 @@ renderCrops();
 renderRecent();
 renderHomeMarket();
 renderRates();
+loadMarketRates();
 applyView();
 go("home");
 </script>

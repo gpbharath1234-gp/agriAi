@@ -32,6 +32,7 @@ The app stores accounts in SQLite. Render's default service filesystem is tempor
    - `PRODUCTION=1`
    - `SECRET_KEY` set to a long, random secret value (keep it out of GitHub).
    - `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com/app/apikey) to enable AI scan explanations (optional; keep it out of GitHub).
+   - `ADMIN_EMAIL` set to the AgriAI sign-in email allowed to update shared market rates.
 3. Set the service start command to `gunicorn app:app`.
 
 Only files written under the disk's mount path persist. Free web services cannot attach persistent disks. Render Postgres is an alternative for relational data, but its free databases expire after 30 days; choose a paid database for long-term account storage. See [Render's storage guide](https://render.com/docs/disks) and [free plan limits](https://render.com/docs/free).
@@ -42,6 +43,7 @@ The app uses the existing disease model for predictions. When `GEMINI_API_KEY` i
 - Keep `app.py`, `CropGuard_v4.html`, `login.html`, `cropguard_full.keras`, and `cropguard_labels.json` in the same folder.
 - The app checks that the model output count matches the 30 labels. The model's preprocessing was not changed; verify that its training pipeline expects 224x224 RGB pixel values in the same scale used by the app.
 - The dashboard's default mandi prices are placeholders. Enter sourced prices manually; no live market API is connected.
+- Shared market rates can be edited only by the account matching `ADMIN_EMAIL`; all signed-in users can view them. On a free Render service, SQLite data is temporary and can reset after a restart or deploy.
 - Google Maps opens externally; this package does not include a Google Maps API key or geocoding/billing setup. Location is requested only after the user presses the location button.
 - Disease guidance is general educational guidance. Confirm diagnosis and all pesticide/fungicide use with local agricultural experts and registered product labels.
 - Do not claim 99% accuracy. Evaluate on an independent, representative test set before reporting accuracy.

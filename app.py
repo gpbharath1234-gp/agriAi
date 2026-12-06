@@ -1,4 +1,5 @@
 import io, os, re, json, time, secrets, sqlite3
+from datetime import date
 from collections import defaultdict
 
 import numpy as np
@@ -43,6 +44,9 @@ conn.execute("""CREATE TABLE IF NOT EXISTS users (
     name TEXT NOT NULL,
     pw_hash TEXT NOT NULL,
     created TEXT DEFAULT CURRENT_TIMESTAMP)""")
+conn.execute("""CREATE TABLE IF NOT EXISTS market_rates (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    data TEXT NOT NULL)""")
 conn.commit()
 conn.close()
 
@@ -88,6 +92,10 @@ def current_user():
     row = conn.execute("SELECT id, email, name FROM users WHERE id = ?", (uid,)).fetchone()
     conn.close()
     return row
+
+def can_update_market(user):
+    admin_email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
+    return bool(user and admin_email and user["email"].lower() == admin_email)
 
 def start_session(uid):
     session.clear()
@@ -199,6 +207,67 @@ def logout():
 def me():
     user = current_user()
     return jsonify(user=None if not user else {"name": user["name"], "email": user["email"]})
+
+@app.route("/api/market-rates", methods=["GET", "POST", "DELETE"])
+def market_rates():
+    user = current_user()
+    if not user:
+        return jsonify(error="Please sign in."), 401
+
+    if request.method == "GET":
+        conn = get_db()
+        row = conn.execute("SELECT data FROM market_rates WHERE id = 1").fetchone()
+        conn.close()
+        data = json.loads(row["data"]) if row else None
+        return jsonify(rates=data, can_update=can_update_market(user))
+
+    if not can_update_market(user):
+        return jsonify(error="Only the project owner can update market rates."), 403
+
+    conn = get_db()
+    if request.method == "DELETE":
+        conn.execute("DELETE FROM market_rates WHERE id = 1")
+        conn.commit()
+        conn.close()
+        return jsonify(ok=True)
+
+    if not request.is_json:
+        conn.close()
+        return jsonify(error="Bad request."), 415
+    body = request.get_json(silent=True) or {}
+    prices = body.get("prices")
+    allowed_crops = {"rice", "maize", "tomato", "arecanut", "ragi"}
+    if not isinstance(prices, dict) or set(prices) != allowed_crops:
+        conn.close()
+        return jsonify(error="Enter a rate for each listed crop."), 400
+    try:
+        clean_prices = {key: float(value) for key, value in prices.items()}
+    except (TypeError, ValueError):
+        conn.close()
+        return jsonify(error="Rates must be valid numbers."), 400
+    if any(not np.isfinite(value) or value < 0 or value > 10000000 for value in clean_prices.values()):
+        conn.close()
+        return jsonify(error="Rates must be between 0 and 10,000,000."), 400
+    rate_date = body.get("date", "")
+    source = body.get("source", "")
+    try:
+        date.fromisoformat(rate_date)
+    except (TypeError, ValueError):
+        conn.close()
+        return jsonify(error="Choose a valid rate date."), 400
+    if not isinstance(source, str) or len(source.strip()) > 120:
+        conn.close()
+        return jsonify(error="The source must be 120 characters or fewer."), 400
+
+    data = {"prices": clean_prices, "date": rate_date, "source": source.strip()}
+    conn.execute(
+        "INSERT INTO market_rates (id, data) VALUES (1, ?) "
+        "ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        (json.dumps(data),),
+    )
+    conn.commit()
+    conn.close()
+    return jsonify(ok=True, rates=data)
 
 @app.route("/predict", methods=["POST"])
 def predict():
