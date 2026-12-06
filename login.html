@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · AgriAI</title>
+<style>
+:root{--g7:#1b5e20;--g6:#2e7d32;--g5:#43a047;--ink:#16241a;--muted:#637263;--line:#dbe7dc;--red:#c62828}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:radial-gradient(900px 500px at 0% 0%,#2e7d32,transparent 60%),radial-gradient(800px 500px at 100% 100%,#43a047,transparent 60%),linear-gradient(160deg,#14361f,#1b5e20 55%,#2e7d32)}
+.card{width:100%;max-width:400px;background:#fff;border-radius:24px;padding:28px;box-shadow:0 30px 60px rgba(0,0,0,.25)}
+.brand{display:flex;align-items:center;gap:10px;justify-content:center;margin-bottom:6px;font-weight:800;font-size:1.3rem}
+.logo{width:42px;height:42px;border-radius:14px;background:linear-gradient(135deg,var(--g6),var(--g5));display:grid;place-items:center;font-size:22px}
+.sub{text-align:center;color:var(--muted);font-size:.92rem;margin:0 0 20px}
+.tabs{display:grid;grid-template-columns:1fr 1fr;background:#eef5ef;border-radius:14px;padding:4px;margin-bottom:18px}
+.tabs button{border:0;background:none;padding:10px;border-radius:11px;font:inherit;font-weight:600;color:var(--muted);cursor:pointer}
+.tabs button.on{background:#fff;color:var(--g6);box-shadow:0 2px 8px rgba(0,0,0,.08)}
+label{display:block;font-size:.85rem;font-weight:600;margin:12px 0 6px}
+input{width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:12px;font:inherit;font-size:1rem;background:#fbfdfb}
+input:focus{outline:3px solid #a5d6a7;border-color:var(--g5)}
+.pw{position:relative}
+.pw input{padding-right:70px}
+.pw button{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:none;color:var(--g6);font-weight:600;cursor:pointer;font-size:.85rem;padding:6px}
+.hint{font-size:.8rem;color:var(--muted);margin-top:6px}
+.btn{width:100%;margin-top:18px;border:0;border-radius:14px;padding:14px;font:inherit;font-weight:700;font-size:1rem;color:#fff;background:linear-gradient(135deg,var(--g6),var(--g5));cursor:pointer;box-shadow:0 8px 18px rgba(46,125,50,.3)}
+.btn:disabled{opacity:.6;cursor:wait}
+.err{display:none;margin-top:14px;background:#fdecec;color:var(--red);border-radius:12px;padding:10px 12px;font-size:.9rem}
+.err.on{display:block}
+.foot{text-align:center;font-size:.8rem;color:var(--muted);margin-top:18px}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<main class="card" aria-labelledby="title">
+  <div class="brand"><div class="logo">🌱</div>AgriAI</div>
+  <p class="sub">Smart agriculture · English + ಕನ್ನಡ</p>
+
+  <div class="tabs" role="tablist">
+    <button id="tabIn" class="on" role="tab" aria-selected="true">Sign in</button>
+    <button id="tabUp" role="tab" aria-selected="false">Create account</button>
+  </div>
+
+  <form id="form" novalidate>
+    <div id="nameWrap" class="hidden">
+      <label for="name">Full name</label>
+      <input id="name" autocomplete="name" maxlength="80">
+    </div>
+
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="email" maxlength="120" required>
+
+    <label for="pw">Password</label>
+    <div class="pw">
+      <input id="pw" type="password" autocomplete="current-password" maxlength="128" required>
+      <button type="button" id="showPw">Show</button>
+    </div>
+    <div id="pwHint" class="hint hidden">At least 8 characters, with a letter and a number.</div>
+
+    <div id="err" class="err" role="alert"></div>
+    <button class="btn" id="submit" type="submit">Sign in</button>
+  </form>
+
+  <p class="foot" id="foot">New here? Create an account to start scanning.</p>
+</main>
+
+<script>
+let mode = "in";
+const $ = id => document.getElementById(id);
+
+function setMode(m) {
+  mode = m;
+  const up = m === "up";
+  $("tabIn").classList.toggle("on", !up);
+  $("tabUp").classList.toggle("on", up);
+  $("tabIn").setAttribute("aria-selected", String(!up));
+  $("tabUp").setAttribute("aria-selected", String(up));
+  $("nameWrap").classList.toggle("hidden", !up);
+  $("pwHint").classList.toggle("hidden", !up);
+  $("pw").setAttribute("autocomplete", up ? "new-password" : "current-password");
+  $("submit").textContent = up ? "Create account" : "Sign in";
+  $("foot").textContent = up ? "Already have an account? Use Sign in above."
+                             : "New here? Create an account to start scanning.";
+  $("err").classList.remove("on");
+}
+$("tabIn").onclick = () => setMode("in");
+$("tabUp").onclick = () => setMode("up");
+
+$("showPw").onclick = () => {
+  const p = $("pw");
+  p.type = p.type === "password" ? "text" : "password";
+  $("showPw").textContent = p.type === "password" ? "Show" : "Hide";
+};
+
+function showErr(msg) {
+  $("err").textContent = msg;
+  $("err").classList.add("on");
+}
+
+$("form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const body = { email: $("email").value.trim(), password: $("pw").value };
+  if (mode === "up") body.name = $("name").value.trim();
+  if (!body.email || !body.password || (mode === "up" && !body.name)) {
+    return showErr("Please fill in all fields.");
+  }
+  $("submit").disabled = true;
+  $("err").classList.remove("on");
+  try {
+    const r = await fetch(mode === "up" ? "/api/register" : "/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) return showErr(data.error || "Something went wrong. Please try again.");
+    location.href = "/";
+  } catch (err) {
+    showErr("Cannot reach the server. Check your internet connection.");
+  } finally {
+    $("submit").disabled = false;
+  }
+});
+
+// Already signed in? Go straight to the app.
+fetch("/api/me").then(r => r.json()).then(d => { if (d.user) location.href = "/"; }).catch(() => {});
+</script>
+</body>
+</html>

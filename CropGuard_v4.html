@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AgriAI · Smart Agriculture</title>
+<style>
+:root{--deep:#14361f;--g7:#1b5e20;--g6:#2e7d32;--g5:#43a047;--mint:#8ee08f;--bg:#eef5ef;--card:rgba(255,255,255,.88);--ink:#16241a;--muted:#637263;--line:#dbe7dc;--amber:#ffd166;--red:#c62828;--r:20px;--shadow:0 10px 30px rgba(18,60,28,.10)}
+*{box-sizing:border-box}
+body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);min-height:100vh;background:radial-gradient(1000px 500px at 0% -10%,#cfe9d2,transparent 60%),radial-gradient(800px 500px at 110% 0%,#d9efe0,transparent 60%),var(--bg)}
+:focus-visible{outline:3px solid #81c784;outline-offset:2px}
+.hidden{display:none!important}
+
+/* ---------- Shared ---------- */
+.top{background:linear-gradient(160deg,var(--deep),var(--g5));color:#fff;padding:22px 20px 60px;border-radius:0 0 30px 30px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.top small{opacity:.85}
+.top h1{margin:2px 0 0;font-size:1.5rem}
+.viewtog{display:inline-flex;background:rgba(255,255,255,.18);border-radius:999px;padding:4px;gap:2px}
+.viewtog button{border:0;background:none;color:#fff;font-size:.78rem;padding:6px 10px;border-radius:999px;cursor:pointer;font-family:inherit}
+.viewtog button.on{background:#fff;color:var(--g6);font-weight:700}
+.stage{max-width:440px;margin:-40px auto 0;padding:0 16px 120px}
+.screen{display:none}
+.screen.on{display:block}
+.card{background:var(--card);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.7);border-radius:var(--r);padding:20px;box-shadow:var(--shadow);margin-bottom:16px}
+h2{font-size:1.05rem;margin:0 0 14px;letter-spacing:.1px}
+.muted{color:var(--muted);font-size:.88rem}
+.btn{width:100%;border:0;border-radius:14px;padding:14px;font-size:1rem;font-weight:700;cursor:pointer;background:linear-gradient(135deg,var(--g6),var(--g5));color:#fff;box-shadow:0 6px 16px rgba(46,125,50,.28);font-family:inherit;transition:transform .15s}
+.btn:hover:not(:disabled){transform:translateY(-1px)}
+.btn:disabled{background:#c5d1c5;box-shadow:none;cursor:not-allowed}
+.btn.ghost{background:#fff;color:var(--g6);border:1px solid var(--line);box-shadow:none}
+.row{display:flex;gap:10px;margin-top:12px}
+.row .btn{margin-top:0}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:8px 14px;font-size:.92rem;cursor:pointer;font-family:inherit;transition:.15s}
+.chip:hover{border-color:var(--g5)}
+.chip[aria-pressed="true"]{background:var(--g6);border-color:var(--g6);color:#fff}
+.item{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);gap:10px}
+.item:last-child{border-bottom:0}
+.dot{width:40px;height:40px;border-radius:13px;background:#e8f5e9;display:grid;place-items:center;font-size:20px;flex:0 0 auto}
+.who{display:flex;gap:10px;align-items:center}
+.rate{width:120px;padding:9px 10px;border:1px solid var(--line);border-radius:10px;font-size:.95rem;text-align:right;font-family:inherit;background:#fff}
+.rate.wide{width:100%;text-align:left}
+.note{font-size:.82rem;color:var(--muted);margin:10px 0 0}
+.error{background:#fdecec;color:var(--red);border-radius:12px;padding:12px;font-size:.92rem;margin-top:12px}
+
+/* Viewfinder with animated scan line */
+.viewfinder{position:relative;aspect-ratio:4/3;border-radius:var(--r);background:linear-gradient(160deg,#16301c,#2b5a36);overflow:hidden;display:grid;place-items:center;cursor:pointer}
+.viewfinder .corner{position:absolute;width:40px;height:40px;border:4px solid var(--mint);z-index:2}
+.tl{top:14px;left:14px;border-right:0;border-bottom:0;border-radius:10px 0 0 0}
+.tr{top:14px;right:14px;border-left:0;border-bottom:0;border-radius:0 10px 0 0}
+.bl{bottom:14px;left:14px;border-right:0;border-top:0;border-radius:0 0 0 10px}
+.br{bottom:14px;right:14px;border-left:0;border-top:0;border-radius:0 0 10px 0}
+.viewfinder img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.viewfinder .hint{color:#e2f2e3;text-align:center;padding:12px;position:relative;z-index:1}
+.viewfinder .hint b{display:block;font-size:2rem;margin-bottom:4px}
+.viewfinder input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;z-index:3}
+.viewfinder.has .hint{display:none}
+.scanline{position:absolute;left:0;right:0;height:3px;background:linear-gradient(90deg,transparent,var(--mint),transparent);box-shadow:0 0 14px var(--mint);top:0;z-index:2;display:none}
+.viewfinder.busy .scanline{display:block;animation:scan 1.6s ease-in-out infinite}
+@keyframes scan{0%{top:0}50%{top:100%}100%{top:0}}
+.overlay{position:absolute;inset:0;background:rgba(10,24,14,.5);display:none;place-items:center;color:#fff;z-index:4}
+.viewfinder.busy .overlay{display:grid}
+.spin{width:42px;height:42px;border:4px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;animation:spin .8s linear infinite;margin:0 auto 10px}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* Result */
+.result{background:linear-gradient(150deg,#173a22,#2f6a3c);color:#fff;border-radius:var(--r);padding:18px;margin-top:14px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;box-shadow:0 12px 28px rgba(20,60,30,.25)}
+.result .gauge{flex:0 0 auto}
+.result .txt{flex:1;min-width:180px}
+.result .k{font-size:.75rem;opacity:.8;text-transform:uppercase;letter-spacing:.7px}
+.result h3{margin:4px 0 6px;font-size:1.25rem;text-transform:capitalize}
+.result.warn{background:linear-gradient(150deg,#5c4206,#94650d)}
+.result ul{margin:10px 0 0;padding-left:18px;font-size:.92rem;line-height:1.5;width:100%}
+.others{width:100%;font-size:.86rem;opacity:.92}
+.others span{display:inline-block;background:rgba(255,255,255,.15);border-radius:999px;padding:3px 10px;margin:4px 4px 0 0}
+
+/* Crops */
+.cgrid{display:grid;gap:12px}
+.cropcard{border:1px solid var(--line);border-radius:16px;padding:14px;background:#fff}
+.cropcard .muted{margin-top:3px;font-size:.84rem}
+.tag{display:inline-block;background:#eef7ee;color:var(--g7);border-radius:999px;padding:2px 9px;margin:3px 3px 0 0;font-size:.78rem}
+
+/* Mobile tab bar */
+.tabbar{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:calc(100% - 32px);max-width:408px;background:rgba(255,255,255,.95);backdrop-filter:blur(10px);border-radius:24px;box-shadow:0 10px 30px rgba(20,60,20,.18);display:flex;justify-content:space-around;padding:8px 6px;z-index:5}
+.tabbar button{background:none;border:0;color:var(--muted);font-size:.76rem;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 10px;border-radius:16px;cursor:pointer;font-family:inherit}
+.tabbar .ic{font-size:20px}
+.tabbar button.on{color:var(--g6);background:#e8f5e9;font-weight:700}
+
+/* Desktop sidebar */
+.side{display:none}
+
+/* ---------- DESKTOP MODE ---------- */
+body.desk .top{background:none;color:var(--ink);border-radius:0;padding:26px 36px 6px;margin-left:240px}
+body.desk .top small{opacity:.7}
+body.desk .top .viewtog{background:#fff;box-shadow:var(--shadow)}
+body.desk .top .viewtog button{color:var(--muted)}
+body.desk .top .viewtog button.on{background:var(--g6);color:#fff}
+body.desk .stage{max-width:none;margin:0;padding:12px 36px 40px 276px;display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:20px;align-items:start}
+body.desk .screen{display:block!important;grid-column:span 12}
+body.desk #tab-home{grid-column:span 5}
+body.desk #tab-scan{grid-column:span 7}
+body.desk #tab-crops{grid-column:span 12}
+body.desk #tab-market{grid-column:span 12}
+body.desk #tab-tools{grid-column:span 6}
+body.desk #tab-learn{grid-column:span 6}
+body.desk .card{margin-bottom:0}
+body.desk .cgrid{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
+body.desk .tabbar{display:none}
+body.desk .side{display:flex;flex-direction:column;position:fixed;left:0;top:0;bottom:0;width:232px;background:linear-gradient(180deg,var(--deep),var(--g7));color:#fff;padding:26px 16px;gap:6px;z-index:6}
+.side .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:1.2rem;margin-bottom:22px}
+.side .logo{width:38px;height:38px;border-radius:12px;background:rgba(255,255,255,.16);display:grid;place-items:center}
+.side button{background:none;border:0;color:rgba(255,255,255,.8);text-align:left;padding:11px 14px;border-radius:12px;font-size:.95rem;cursor:pointer;font-family:inherit;display:flex;gap:10px;align-items:center}
+.side button:hover{background:rgba(255,255,255,.1)}
+.side button.on{background:rgba(255,255,255,.18);color:#fff;font-weight:700}
+.side .foot{margin-top:auto;font-size:.8rem;opacity:.7;line-height:1.5}
+body.desk .card h2{font-size:1.15rem}
+body.desk .hero-big{font-size:1.5rem;font-weight:800;margin:0 0 6px}
+</style>
+</head>
+<body>
+
+<aside class="side" aria-label="Sidebar">
+  <div class="brand"><div class="logo">🌱</div>AgriAI</div>
+  <button data-tab="home" class="on" onclick="go('home')">🏠 Overview</button>
+  <button data-tab="scan" onclick="go('scan')">📷 Diagnose</button>
+  <button data-tab="crops" onclick="go('crops')">🌾 Crops</button>
+  <button data-tab="market" onclick="go('market')">₹ Market</button>
+  <button data-tab="tools" onclick="go('tools')">🧮 Farming tools</button>
+  <button data-tab="learn" onclick="go('learn')">📚 Library & alerts</button>
+  <div class="foot">Model: MobileNetV2 · 30 disease classes · AI-assisted screening</div>
+</aside>
+
+<header class="top">
+  <div>
+    <small id="greet">Good day</small>
+    <h1>AgriAI</h1>
+  </div>
+  <button class="chip" type="button" onclick="toggleLanguage()" aria-label="Switch language">ಕನ್ನಡ / English</button>
+  <div class="viewtog" role="group" aria-label="Layout">
+    <button data-v="auto" onclick="setView('auto')">Auto</button>
+    <button data-v="mobile" onclick="setView('mobile')">Mobile</button>
+    <button data-v="desktop" onclick="setView('desktop')">Desktop</button>
+  </div>
+</header>
+
+<main class="stage">
+
+  <!-- HOME -->
+  <section class="screen on" id="tab-home">
+    <div class="card" style="background:linear-gradient(135deg,var(--g6),var(--g5));color:#fff;box-shadow:0 12px 26px rgba(46,125,50,.3)">
+      <div class="hero-big" style="font-size:1.25rem;margin:0 0 6px">Check your crop in seconds</div>
+      <p style="margin:0 0 14px;opacity:.92">Take a photo of a leaf or stem for an AI diagnosis, with treatment steps and market context.</p>
+      <button class="btn ghost" style="width:auto;padding:10px 18px" onclick="go('scan')">Start a scan →</button>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h2>Recent checks</h2>
+      <div id="recent"></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h2>Market snapshot</h2>
+      <div id="homeMarket"></div>
+      <p class="note">Sample rates. Update them in Market.</p>
+    </div>
+  </section>
+
+  <!-- SCAN -->
+  <section class="screen" id="tab-scan">
+    <div class="card">
+      <h2>1 · Choose crop</h2>
+      <div class="chips" id="cropChips"></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h2>2 · Photo of the affected part</h2>
+      <div class="viewfinder" id="vf">
+        <span class="corner tl"></span><span class="corner tr"></span>
+        <span class="corner bl"></span><span class="corner br"></span>
+        <div class="scanline"></div>
+        <img id="preview" alt="Selected crop photo" class="hidden">
+        <div class="hint"><b>📷</b>Tap to take or choose a photo<br><span style="opacity:.8">Good light · one leaf or stem</span></div>
+        <input type="file" id="file" accept="image/*" capture="environment" aria-label="Choose a crop photo">
+        <div class="overlay"><div><div class="spin"></div>Analysing…</div></div>
+      </div>
+      <button class="btn" id="analyze" disabled style="margin-top:14px">3 · Detect disease</button>
+      <div id="scanOut"></div>
+    </div>
+  </section>
+
+  <!-- CROPS -->
+  <section class="screen" id="tab-crops">
+    <div class="card"><h2>Crop information</h2><div id="cropGrid" class="cgrid"></div></div>
+  </section>
+
+  <!-- MARKET -->
+  <section class="screen" id="tab-market">
+    <div class="card">
+      <h2>Market rates · per quintal</h2>
+      <div id="rates"></div>
+      <div style="margin-top:14px">
+        <input class="rate wide" id="rateDate" type="date" aria-label="Rates as of">
+        <input class="rate wide" id="rateSource" style="margin-top:8px" placeholder="Source or market, e.g. Hubballi APMC">
+      </div>
+      <div class="row">
+        <button class="btn" id="saveRates">Save rates</button>
+        <button class="btn ghost" id="resetRates">Reset</button>
+      </div>
+      <p class="note" id="rateStatus"></p>
+      <p class="note">Defaults are placeholders, not verified prices. Enter today's rate for your market (for example from Agmarknet) and record the source.</p>
+    </div>
+  </section>
+  <!-- FARMING TOOLS -->
+  <section class="screen" id="tab-tools">
+    <div class="card">
+      <h2>Fertilizer calculator</h2>
+      <p class="muted">Estimate product quantity from a recommended nutrient dose. Confirm recommendations with a soil test or agriculture officer.</p>
+      <label>Area (acres) <input class="rate wide" id="fertArea" type="number" min="0.01" step="0.01" value="1"></label>
+      <label>Recommended product dose (kg/acre) <input class="rate wide" id="fertDose" type="number" min="0" step="0.1" value="50"></label>
+      <button class="btn" onclick="calcFertilizer()">Calculate fertilizer</button><p id="fertOut" class="note" aria-live="polite"></p>
+    </div>
+    <div class="card">
+      <h2>Pesticide calculator</h2>
+      <p class="muted">Use only the dose on the registered product label. This tool only multiplies a label dose; it does not recommend a chemical.</p>
+      <label>Spray volume (litres) <input class="rate wide" id="sprayLitres" type="number" min="0" step="0.1" value="15"></label>
+      <label>Label dose (ml per litre) <input class="rate wide" id="sprayDose" type="number" min="0" step="0.1" value="1"></label>
+      <button class="btn" onclick="calcSpray()">Calculate label quantity</button><p id="sprayOut" class="note" aria-live="polite"></p>
+    </div>
+    <div class="card">
+      <h2>Farm area converter</h2>
+      <label>Area in acres <input class="rate wide" id="acres" type="number" min="0" step="0.01" value="1"></label>
+      <button class="btn" onclick="calcArea()">Convert area</button><p id="areaOut" class="note" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <!-- LEARNING, ALERTS, LOCATION AND SUPPORT -->
+  <section class="screen" id="tab-learn">
+    <div class="card"><h2>🌱 Cultivation tips</h2><ul><li>Use certified seed suited to your region and season.</li><li>Test soil before deciding fertilizer quantity.</li><li>Use proper spacing, drainage and timely weeding.</li><li>Monitor crops weekly and remove suspicious samples for expert confirmation.</li></ul></div>
+    <div class="card"><h2>🐛 Pests & disease library</h2><p class="muted">Common warning signs: leaf spots, yellowing, wilting, powdery growth, holes, webbing or fruit rot. Photograph both sides of the leaf and the whole plant.</p><p class="note">AI output is a screening aid, not a confirmed diagnosis. Seek local extension advice before treatment.</p></div>
+    <div class="card"><h2>🔔 Pest & disease alerts</h2><p class="muted">No live regional alert feed is connected yet. Check notices from your state agriculture department, KVK or local extension office.</p></div>
+    <div class="card"><h2>📚 Agriculture library</h2><p class="muted">Keep local crop calendars, package-of-practice guides, soil-test reports and government scheme documents here. Add verified regional resources before field use.</p></div>
+    <div class="card"><h2>📍 Location & nearby services</h2><p class="muted">Share your location only when you choose. You can also enter your village or PIN code manually.</p><input class="rate wide" id="manualLocation" placeholder="Village / taluk / PIN code"><div class="row"><button class="btn" onclick="saveLocation()">Save location</button><button class="btn ghost" onclick="useLocation()">Use my location</button></div><p id="locationOut" class="note" aria-live="polite"></p><div class="row"><a class="btn ghost" style="text-align:center;text-decoration:none" href="https://maps.google.com" target="_blank" rel="noopener">Open Google Maps</a></div></div>
+    <div class="card"><h2>☎ Help & contact</h2><p class="muted">For urgent crop issues, contact your nearest Krishi Vigyan Kendra (KVK), agriculture department or university extension service. Add your institution/team contact details before deployment.</p></div>
+  </section>
+</main>
+
+<nav class="tabbar" aria-label="Main">
+  <button data-tab="home" class="on" onclick="go('home')"><span class="ic">🏠</span>Home</button>
+  <button data-tab="scan" onclick="go('scan')"><span class="ic">📷</span>Scan</button>
+  <button data-tab="crops" onclick="go('crops')"><span class="ic">🌾</span>Crops</button>
+  <button data-tab="market" onclick="go('market')"><span class="ic">₹</span>Market</button>
+  <button data-tab="tools" onclick="go('tools')"><span class="ic">🧮</span>Tools</button>
+</nav>
+
+<script>
+const CROPS = {
+  rice:     {name:"Rice", icon:"🌾", season:"Kharif (Jun–Oct)", soil:"Clay or clay loam", water:"High; standing water early on", price:2200,
+             diseases:["Bacterial leaf blight","Brown spot","Leaf blast","Leaf scald","Sheath blight","Healthy"]},
+  maize:    {name:"Maize", icon:"🌽", season:"Kharif and rabi", soil:"Well-drained loam, pH 6–7.5", water:"Moderate; critical at tasseling", price:2100,
+             diseases:["Gray leaf spot","Common rust","Northern leaf blight","Healthy"]},
+  tomato:   {name:"Tomato", icon:"🍅", season:"Rabi and summer (Oct–Feb)", soil:"Well-drained loam, pH 6–7", water:"Moderate; keep leaves dry", price:1500,
+             diseases:["Early blight","Late blight","Septoria leaf spot","Bacterial spot","Target spot","Leaf mold","Spider mites","Leaf curl virus","Mosaic virus","Healthy"]},
+  arecanut: {name:"Arecanut", icon:"🌴", season:"Year-round", soil:"Laterite and red loam", water:"High; regular irrigation", price:45000,
+             diseases:["Healthy foot","Healthy leaf","Koleroga (fruit rot)","Yellow leaf disease","Stem damage"]},
+  ragi:     {name:"Ragi", icon:"🌿", season:"Kharif (Jun–Jul)", soil:"Red loam, light soils", water:"Low; drought tolerant", price:4000,
+             diseases:["Mottle","Smut","Downy mildew","Wilt","Healthy"]}
+};
+const PRICE_KEY = "cropguard_prices_v1";
+const RECENT_KEY = "cropguard_recent_v1";
+const VIEW_KEY = "cropguard_view";
+
+const $ = id => document.getElementById(id);
+const pretty = s => s.replace(/_/g, " ");
+const fmt = n => "₹ " + Number(n).toLocaleString("en-IN");
+let cropKey = "rice", file = null;
+
+$("greet").textContent = (h => h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening")(new Date().getHours());
+
+/* ----- Layout mode: Auto / Mobile / Desktop ----- */
+function isDesk() {
+  const v = localStorage.getItem(VIEW_KEY) || "auto";
+  return v === "desktop" || (v === "auto" && matchMedia("(min-width: 900px)").matches);
+}
+function applyView() {
+  const v = localStorage.getItem(VIEW_KEY) || "auto";
+  document.body.classList.toggle("desk", isDesk());
+  document.querySelectorAll(".viewtog button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  const active = document.querySelector(".screen.on");
+  document.querySelectorAll(".screen").forEach(s => s.classList.toggle("on", s.id === "tab-" + (activeTab || "home")));
+}
+function setView(v) { localStorage.setItem(VIEW_KEY, v); applyView(); }
+matchMedia("(min-width: 900px)").addEventListener("change", applyView);
+
+/* ----- Navigation ----- */
+let activeTab = "home";
+function go(tab) {
+  activeTab = tab;
+  document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  if (isDesk()) {
+    document.getElementById("tab-" + tab).scrollIntoView({ behavior: "smooth", block: "start" });
+  } else {
+    document.querySelectorAll(".screen").forEach(s => s.classList.toggle("on", s.id === "tab-" + tab));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+}
+
+/* ----- Crops ----- */
+function renderCropChips() {
+  $("cropChips").innerHTML = Object.entries(CROPS).map(([k, c]) =>
+    `<button class="chip" data-k="${k}" aria-pressed="${k === cropKey}">${c.icon} ${c.name}</button>`).join("");
+  document.querySelectorAll("#cropChips .chip").forEach(b => b.onclick = () => {
+    cropKey = b.dataset.k; renderCropChips(); $("scanOut").innerHTML = "";
+  });
+}
+function renderCrops() {
+  $("cropGrid").innerHTML = Object.values(CROPS).map(c => `
+    <div class="cropcard">
+      <div class="who"><div class="dot">${c.icon}</div><div><strong>${c.name}</strong><div class="muted">${c.season}</div></div></div>
+      <div class="muted" style="margin-top:10px">Soil: ${c.soil}</div>
+      <div class="muted">Water: ${c.water}</div>
+      <div style="margin-top:8px">${c.diseases.map(d => `<span class="tag">${d}</span>`).join("")}</div>
+    </div>`).join("");
+}
+
+/* ----- Recent checks and market ----- */
+function savedRecent() { try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch (e) { return []; } }
+function renderRecent() {
+  const list = savedRecent();
+  $("recent").innerHTML = list.length ? list.slice(0, 5).map(r => `
+    <div class="item"><div class="who"><div class="dot">${CROPS[r.crop].icon}</div>
+      <div><strong>${pretty(r.label)}</strong><div class="muted">${CROPS[r.crop].name} · ${r.date}</div></div></div>
+      <span class="muted">${r.pct}%</span></div>`).join("")
+    : `<p class="muted">No checks yet. Start a scan to see results here.</p>`;
+}
+function savedRates() { try { return JSON.parse(localStorage.getItem(PRICE_KEY)) || {}; } catch (e) { return {}; } }
+function rateOf(k) { const s = savedRates(); return (s.prices && s.prices[k] != null) ? s.prices[k] : CROPS[k].price; }
+function renderHomeMarket() {
+  $("homeMarket").innerHTML = Object.entries(CROPS).map(([k, c]) =>
+    `<div class="item"><span class="who"><span class="dot">${c.icon}</span>${c.name}</span><strong>${fmt(rateOf(k))}</strong></div>`).join("");
+}
+function renderRates() {
+  const s = savedRates();
+  $("rates").innerHTML = Object.entries(CROPS).map(([k, c]) =>
+    `<div class="item"><span class="who"><span class="dot">${c.icon}</span>${c.name}</span>
+     <input class="rate" type="number" min="0" step="1" data-k="${k}" value="${rateOf(k)}" aria-label="Rate for ${c.name}"></div>`).join("");
+  $("rateDate").value = s.date || new Date().toISOString().slice(0, 10);
+  $("rateSource").value = s.source || "";
+  $("rateStatus").textContent = s.updated ? "Last saved: " + s.updated : "Showing default placeholder rates";
+}
+$("saveRates").onclick = () => {
+  const prices = {};
+  document.querySelectorAll("input.rate[data-k]").forEach(i => { const v = parseFloat(i.value); if (!isNaN(v) && v >= 0) prices[i.dataset.k] = v; });
+  const data = { prices, date: $("rateDate").value, source: $("rateSource").value.trim(), updated: new Date().toLocaleString("en-IN") };
+  localStorage.setItem(PRICE_KEY, JSON.stringify(data));
+  renderRates(); renderHomeMarket();
+  $("rateStatus").textContent = "Saved. Last saved: " + data.updated;
+};
+$("resetRates").onclick = () => { localStorage.removeItem(PRICE_KEY); renderRates(); renderHomeMarket(); };
+
+/* ----- Photo and analysis ----- */
+function setFile(f) {
+  if (!f || !f.type.startsWith("image/")) return;
+  file = f;
+  $("preview").src = URL.createObjectURL(f);
+  $("preview").classList.remove("hidden");
+  $("vf").classList.add("has");
+  $("analyze").disabled = false;
+  $("scanOut").innerHTML = "";
+}
+$("file").addEventListener("change", e => setFile(e.target.files[0]));
+
+function gauge(pct, warn) {
+  const r = 50, c = 2 * Math.PI * r, off = c * (1 - pct / 100);
+  return `<svg class="gauge" viewBox="0 0 120 120" width="112" height="112" role="img" aria-label="${pct}% confidence">
+    <circle cx="60" cy="60" r="${r}" stroke="rgba(255,255,255,.2)" stroke-width="10" fill="none"/>
+    <circle cx="60" cy="60" r="${r}" stroke="${warn ? '#ffd166' : '#8ee08f'}" stroke-width="10" fill="none" stroke-linecap="round"
+      stroke-dasharray="${c}" stroke-dashoffset="${off}" transform="rotate(-90 60 60)"/>
+    <text x="60" y="67" text-anchor="middle" font-size="22" font-weight="700" fill="#fff">${pct}%</text></svg>`;
+}
+
+function adviceFor(label) {
+  if (label.endsWith("healthy")) return ["Plant looks healthy. Keep monitoring weekly.", "Maintain balanced fertiliser and good drainage."];
+  return ["Remove and destroy badly affected leaves or parts.",
+          "Avoid wetting leaves; water at the base in the morning.",
+          "Use a fungicide or treatment approved for this crop, and follow the label dose.",
+          "Confirm with your local agriculture officer before spraying."];
+}
+
+function showResult(data, crop) {
+  const top = data.results[0];
+  const pct = Math.round(top.confidence * 100);
+  const list = savedRecent();
+  list.unshift({ crop, label: top.label, pct, date: new Date().toLocaleDateString("en-IN") });
+  localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 10)));
+  renderRecent();
+
+  if (top.confidence < 0.5) {
+    $("scanOut").innerHTML = `
+      <div class="result warn">
+        ${gauge(pct, true)}
+        <div class="txt"><div class="k">Not confident</div>
+          <h3>Can't diagnose this photo</h3>
+          <div class="others">Best guess: ${pretty(top.label)}</div>
+          <p class="note" style="color:#fff4d6">The photo is unclear, or it may not show a crop leaf or stem. Try a closer photo in good light.</p>
+        </div>
+      </div>
+      <div class="row"><button class="btn ghost" onclick="again()">Try another photo</button></div>`;
+    return;
+  }
+  const others = data.results.slice(1).map(x => `<span>${pretty(x.label)} ${Math.round(x.confidence * 100)}%</span>`).join("");
+  $("scanOut").innerHTML = `
+    <div class="result">
+      ${gauge(pct, false)}
+      <div class="txt">
+        <div class="k">Likely condition · ${CROPS[crop].name}</div>
+        <h3>${pretty(top.label)}</h3>
+        <ul>${adviceFor(top.label).map(a => `<li>${a}</li>`).join("")}</ul>
+      </div>
+      <div class="others">Other possibilities: ${others}</div>
+    </div>
+    <div class="row">
+      <button class="btn ghost" onclick="again()">Scan again</button>
+      <button class="btn" id="shareBtn">Share result</button>
+    </div>`;
+  $("shareBtn").onclick = () => {
+    const text = `AgriAI: ${pretty(top.label)} (${pct}% confidence) on ${CROPS[crop].name}`;
+    if (navigator.share) navigator.share({ title: "AgriAI result", text }).catch(() => {});
+    else if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => alert("Result copied to clipboard"));
+  };
+}
+
+function again() {
+  file = null; $("file").value = "";
+  $("preview").classList.add("hidden"); $("vf").classList.remove("has");
+  $("analyze").disabled = true; $("scanOut").innerHTML = "";
+}
+
+$("analyze").addEventListener("click", async () => {
+  if (!file) return;
+  const fd = new FormData();
+  fd.append("photo", file);
+  $("vf").classList.add("busy");
+  $("analyze").disabled = true;
+  try {
+    const r = await fetch("/predict", { method: "POST", body: fd });
+    if (r.status === 401) { location.href = "/login"; return; }
+    if (!r.ok) throw new Error("status " + r.status);
+    showResult(await r.json(), cropKey);
+  } catch (e) {
+    $("scanOut").innerHTML = `<div class="error">Could not reach the server. Check your connection and try again.</div>`;
+  } finally {
+    $("vf").classList.remove("busy");
+    $("analyze").disabled = !file;
+  }
+});
+
+
+function calcFertilizer(){const a=Number($("fertArea").value),d=Number($("fertDose").value);$("fertOut").textContent=(a>0&&d>=0)?`Estimated product required: ${(a*d).toFixed(2)} kg. Follow soil-test advice.`:"Enter valid positive area and dose.";}
+function calcSpray(){const l=Number($("sprayLitres").value),d=Number($("sprayDose").value);$("sprayOut").textContent=(l>=0&&d>=0)?`Quantity from the entered label rate: ${(l*d).toFixed(2)} ml. Never exceed the product label.`:"Enter valid values.";}
+function calcArea(){const a=Number($("acres").value);$("areaOut").textContent=a>=0?`${a.toFixed(2)} acres = ${(a*0.404686).toFixed(3)} hectares = ${(a*4046.856).toFixed(1)} m².`:"Enter a valid area.";}
+function saveLocation(){const v=$("manualLocation").value.trim();localStorage.setItem("agriai_location",v);$("locationOut").textContent=v?`Saved location: ${v}`:"Enter a village, taluk or PIN code.";}
+function useLocation(){if(!navigator.geolocation){$("locationOut").textContent="Location is not supported by this browser.";return;}$("locationOut").textContent="Requesting location permission…";navigator.geolocation.getCurrentPosition(p=>{$("locationOut").textContent=`Coordinates: ${p.coords.latitude.toFixed(5)}, ${p.coords.longitude.toFixed(5)}. Open Google Maps to view.`;localStorage.setItem("agriai_coords",JSON.stringify({lat:p.coords.latitude,lon:p.coords.longitude}));},()=>{$("locationOut").textContent="Location unavailable or permission denied. Enter your village or PIN code instead.";});}
+function toggleLanguage(){const kn=document.documentElement.lang!=="kn";document.documentElement.lang=kn?"kn":"en";alert(kn?"ಕನ್ನಡ ಆಯ್ಕೆಮಾಡಲಾಗಿದೆ. ಕೆಲವು ತಾಂತ್ರಿಕ ವಿಷಯಗಳು ಇಂಗ್ಲಿಷ್‌ನಲ್ಲಿ ಇರಬಹುದು.":"English selected.");}
+
+renderCropChips();
+renderCrops();
+renderRecent();
+renderHomeMarket();
+renderRates();
+applyView();
+go("home");
+</script>
+</body>
+</html>

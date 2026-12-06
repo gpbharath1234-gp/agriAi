@@ -1,1 +1,32 @@
-# agriAi
+# AgriAI – Smart Agriculture Project
+
+## Contents
+- `app.py`: Flask backend, SQLite registration/login, protected dashboard and `/predict` endpoint.
+- `login.html`: sign-in and registration page.
+- `CropGuard_v4.html`: upgraded AgriAI dashboard (five crops, scan flow, calculators, library, alerts, location and support panels).
+- `cropguard_full.keras`: supplied trained Keras model.
+- `cropguard_labels.json`: 30 class labels in the supplied model order.
+
+## Run locally (macOS)
+1. Install Python 3.10 or 3.11 (TensorFlow compatibility varies by platform).
+2. Open this folder in VS Code.
+3. In Terminal run:
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate
+   python -m pip install --upgrade pip
+   pip install -r requirements.txt
+   python app.py
+   ```
+4. Open http://127.0.0.1:5001/login
+
+If TensorFlow installation fails on Apple Silicon, use a supported TensorFlow build for your Python/macOS version (often `tensorflow` rather than `tensorflow-cpu`) and update requirements accordingly.
+
+## Important notes
+- Keep `app.py`, `CropGuard_v4.html`, `login.html`, `cropguard_full.keras`, and `cropguard_labels.json` in the same folder.
+- The app checks that the model output count matches the 30 labels. The model's preprocessing was not changed; verify that its training pipeline expects 224x224 RGB pixel values in the same scale used by the app.
+- The dashboard's default mandi prices are placeholders. Enter sourced prices manually; no live market API is connected.
+- Google Maps opens externally; this package does not include a Google Maps API key or geocoding/billing setup. Location is requested only after the user presses the location button.
+- Disease guidance is general educational guidance. Confirm diagnosis and all pesticide/fungicide use with local agricultural experts and registered product labels.
+- Do not claim 99% accuracy. Evaluate on an independent, representative test set before reporting accuracy.
+- Before public deployment set `SECRET_KEY` and `PRODUCTION=1`; use HTTPS and a production WSGI server such as Gunicorn.

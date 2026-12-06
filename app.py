@@ -1,0 +1,217 @@
+import io, os, re, json, time, secrets, sqlite3
+from collections import defaultdict
+
+import numpy as np
+from PIL import Image
+import tensorflow as tf
+from flask import Flask, request, jsonify, session, redirect, Response
+from werkzeug.security import generate_password_hash, check_password_hash
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+PRODUCTION = os.environ.get("PRODUCTION") == "1"
+IMG = 224
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}\.[^@\s]{2,}$")
+WINDOW_SECONDS, MAX_FAILS = 900, 8
+
+SECRET = os.environ.get("SECRET_KEY")
+if PRODUCTION and not SECRET:
+    raise RuntimeError("Set the SECRET_KEY environment variable before running in production.")
+
+app = Flask(__name__)
+app.config.update(
+    SECRET_KEY=SECRET or secrets.token_hex(32),
+    SESSION_COOKIE_NAME="cg_session",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=PRODUCTION,
+    PERMANENT_SESSION_LIFETIME=60 * 60 * 8,
+    MAX_CONTENT_LENGTH=5 * 1024 * 1024,
+)
+
+DB_PATH = os.environ.get("CROPGUARD_DB", os.path.join(BASE, "users.db"))
+
+def get_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+conn = get_db()
+conn.execute("""CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    pw_hash TEXT NOT NULL,
+    created TEXT DEFAULT CURRENT_TIMESTAMP)""")
+conn.commit()
+conn.close()
+
+model = tf.keras.models.load_model(os.path.join(BASE, "cropguard_full.keras"))
+with open(os.path.join(BASE, "cropguard_labels.json")) as f:
+    labels = json.load(f)
+if not isinstance(labels, list) or not labels or not all(isinstance(x, str) for x in labels):
+    raise RuntimeError("cropguard_labels.json must be a non-empty JSON list of class names.")
+try:
+    output_count = int(model.output_shape[-1])
+except Exception:
+    output_count = len(labels)
+if output_count != len(labels):
+    raise RuntimeError(f"Model outputs {output_count} classes but labels file has {len(labels)} entries.")
+
+DUMMY_HASH = generate_password_hash("not-a-real-password")
+FAILS = defaultdict(list)
+
+def client_ip():
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    return forwarded.split(",")[0].strip() or request.remote_addr
+
+def locked(ip):
+    now = time.time()
+    FAILS[ip] = [t for t in FAILS[ip] if now - t < WINDOW_SECONDS]
+    return len(FAILS[ip]) >= MAX_FAILS
+
+def current_user():
+    uid = session.get("uid")
+    if not uid:
+        return None
+    conn = get_db()
+    row = conn.execute("SELECT id, email, name FROM users WHERE id = ?", (uid,)).fetchone()
+    conn.close()
+    return row
+
+def start_session(uid):
+    session.clear()
+    session.permanent = True
+    session["uid"] = uid
+
+def read_file(name):
+    with open(os.path.join(BASE, name), encoding="utf-8") as f:
+        return f.read()
+
+LOGOUT_SNIPPET = (
+    '<script>(function(){var b=document.createElement("button");b.textContent="Log out";'
+    'b.style.cssText="border:0;border-radius:999px;padding:7px 12px;background:rgba(255,255,255,.22);'
+    'color:inherit;font-weight:600;cursor:pointer;font-size:.8rem;align-self:flex-start";'
+    'b.onclick=function(){fetch("/api/logout",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})'
+    '.then(function(){location.href="/login"})};document.querySelector(".top").appendChild(b)})();</script>'
+)
+
+@app.after_request
+def security_headers(resp):
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "same-origin"
+    resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+    resp.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    )
+    if PRODUCTION:
+        resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return resp
+
+@app.route("/")
+def home():
+    if not current_user():
+        return redirect("/login")
+    html = read_file("CropGuard_v4.html").replace("</body>", LOGOUT_SNIPPET + "</body>", 1)
+    return Response(html, mimetype="text/html")
+
+@app.route("/login")
+def login_page():
+    if current_user():
+        return redirect("/")
+    return Response(read_file("login.html"), mimetype="text/html")
+
+@app.route("/api/register", methods=["POST"])
+def register():
+    if not request.is_json:
+        return jsonify(error="Bad request."), 415
+    body = request.get_json(silent=True) or {}
+    name = (body.get("name") or "").strip()[:80]
+    email = (body.get("email") or "").strip().lower()[:120]
+    pw = body.get("password") or ""
+    if len(name) < 2:
+        return jsonify(error="Please enter your name."), 400
+    if not EMAIL_RE.match(email):
+        return jsonify(error="Please enter a valid email address."), 400
+    if len(pw) < 8 or len(pw) > 128:
+        return jsonify(error="Password must be 8 to 128 characters."), 400
+    if not (any(c.isalpha() for c in pw) and any(c.isdigit() for c in pw)):
+        return jsonify(error="Use at least one letter and one number in your password."), 400
+
+    conn = get_db()
+    try:
+        cur = conn.execute("INSERT INTO users (email, name, pw_hash) VALUES (?, ?, ?)",
+                           (email, name, generate_password_hash(pw)))
+        conn.commit()
+        uid = cur.lastrowid
+    except sqlite3.IntegrityError:
+        return jsonify(error="An account with this email already exists. Try signing in."), 409
+    finally:
+        conn.close()
+
+    start_session(uid)
+    return jsonify(ok=True, name=name)
+
+@app.route("/api/login", methods=["POST"])
+def login():
+    if not request.is_json:
+        return jsonify(error="Bad request."), 415
+    ip = client_ip()
+    if locked(ip):
+        return jsonify(error="Too many attempts. Please wait 15 minutes and try again."), 429
+
+    body = request.get_json(silent=True) or {}
+    email = (body.get("email") or "").strip().lower()[:120]
+    pw = body.get("password") or ""
+
+    conn = get_db()
+    row = conn.execute("SELECT id, name, pw_hash FROM users WHERE email = ?", (email,)).fetchone()
+    conn.close()
+
+    if row is None:
+        check_password_hash(DUMMY_HASH, pw)  # same work as a real check, so timing doesn't reveal accounts
+    if row is None or not check_password_hash(row["pw_hash"], pw):
+        FAILS[ip].append(time.time())
+        return jsonify(error="Email or password is incorrect."), 401
+
+    FAILS.pop(ip, None)
+    start_session(row["id"])
+    return jsonify(ok=True, name=row["name"])
+
+@app.route("/api/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return jsonify(ok=True)
+
+@app.route("/api/me")
+def me():
+    user = current_user()
+    return jsonify(user=None if not user else {"name": user["name"], "email": user["email"]})
+
+@app.route("/predict", methods=["POST"])
+def predict():
+    if not current_user():
+        return jsonify(error="Please sign in."), 401
+    file = request.files.get("photo")
+    if file is None:
+        return jsonify(error="No photo uploaded."), 400
+    raw = file.read()
+    try:
+        Image.open(io.BytesIO(raw)).verify()  # rejects files that are not real images
+        img = Image.open(io.BytesIO(raw)).convert("RGB").resize((IMG, IMG))
+    except Exception:
+        return jsonify(error="That file is not a valid image."), 400
+
+    x = np.expand_dims(np.asarray(img, dtype=np.float32), 0)
+    probs = np.asarray(model.predict(x, verbose=0)[0], dtype=np.float64)
+    if probs.ndim != 1 or len(probs) != len(labels) or not np.all(np.isfinite(probs)):
+        return jsonify(error="The model output does not match the configured disease labels."), 500
+    # Softmax-like outputs are expected from this classifier. Do not silently alter its training pipeline.
+    top = probs.argsort()[::-1][:3]
+    return jsonify(results=[
+        {"label": labels[i], "confidence": round(float(probs[i]), 3)} for i in top
+    ])
+
+if __name__ == "__main__":
+    app.run(port=int(os.environ.get("PORT", 5001)))
