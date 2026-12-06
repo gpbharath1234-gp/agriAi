@@ -472,10 +472,22 @@ $("analyze").addEventListener("click", async () => {
   try {
     const r = await fetch("/predict", { method: "POST", body: fd });
     if (r.status === 401) { location.href = "/login"; return; }
-    if (!r.ok) throw new Error("status " + r.status);
-    showResult(await r.json(), cropKey);
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const message = data.error || (r.status === 413
+        ? "That photo is too large. Choose a smaller photo and try again."
+        : `The server returned an error (${r.status}). Please try again later.`);
+      throw new Error(message);
+    }
+    showResult(data, cropKey);
   } catch (e) {
-    $("scanOut").innerHTML = `<div class="error">Could not reach the server. Check your connection and try again.</div>`;
+    const message = e instanceof TypeError
+      ? "Could not connect to the server. Check your connection and try again."
+      : (e.message || "The scan failed. Please try again.");
+    const error = document.createElement("div");
+    error.className = "error";
+    error.textContent = message;
+    $("scanOut").replaceChildren(error);
   } finally {
     $("vf").classList.remove("busy");
     $("analyze").disabled = !file;

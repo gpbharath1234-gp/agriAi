@@ -211,7 +211,11 @@ def predict():
         return jsonify(error="That file is not a valid image."), 400
 
     x = np.expand_dims(np.asarray(img, dtype=np.float32), 0)
-    probs = np.asarray(model.predict(x, verbose=0)[0], dtype=np.float64)
+    try:
+        probs = np.asarray(model.predict(x, verbose=0)[0], dtype=np.float64)
+    except Exception:
+        app.logger.exception("Crop disease prediction failed")
+        return jsonify(error="The server could not analyze this photo. Please try again later."), 500
     if probs.ndim != 1 or len(probs) != len(labels) or not np.all(np.isfinite(probs)):
         return jsonify(error="The model output does not match the configured disease labels."), 500
     # Softmax-like outputs are expected from this classifier. Do not silently alter its training pipeline.
