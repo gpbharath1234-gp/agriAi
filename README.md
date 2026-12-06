@@ -22,6 +22,19 @@
 
 If TensorFlow installation fails on Apple Silicon, use a supported TensorFlow build for your Python/macOS version (often `tensorflow` rather than `tensorflow-cpu`) and update requirements accordingly.
 
+## Deploy on Render with persistent accounts
+
+The app stores accounts in SQLite. Render's default service filesystem is temporary, so the database can be lost when the service restarts, spins down, or redeploys. For a Render web service that supports persistent disks:
+
+1. In the Render service dashboard, add a persistent disk mounted at `/var/data`.
+2. Add these environment variables to the web service:
+   - `CROPGUARD_DB=/var/data/users.db`
+   - `PRODUCTION=1`
+   - `SECRET_KEY` set to a long, random secret value (keep it out of GitHub).
+3. Set the service start command to `gunicorn app:app`.
+
+Only files written under the disk's mount path persist. Free web services cannot attach persistent disks. Render Postgres is an alternative for relational data, but its free databases expire after 30 days; choose a paid database for long-term account storage. See [Render's storage guide](https://render.com/docs/disks) and [free plan limits](https://render.com/docs/free).
+
 ## Important notes
 - Keep `app.py`, `CropGuard_v4.html`, `login.html`, `cropguard_full.keras`, and `cropguard_labels.json` in the same folder.
 - The app checks that the model output count matches the 30 labels. The model's preprocessing was not changed; verify that its training pipeline expects 224x224 RGB pixel values in the same scale used by the app.
