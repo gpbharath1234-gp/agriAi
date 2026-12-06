@@ -1,4 +1,4 @@
-import io, os, re, json, time, secrets, sqlite3
+import base64, io, os, re, json, time, secrets, sqlite3
 from datetime import date
 from collections import defaultdict
 
@@ -315,31 +315,56 @@ def explain_scan():
     if len(EXPLAIN_CALLS[user_id]) >= EXPLAIN_MAX_CALLS:
         return jsonify(error="You've requested several explanations. Please wait 15 minutes and try again."), 429
 
-    body = request.get_json(silent=True) or {}
+    body = request.form
     crop_key = body.get("crop")
     label = body.get("label")
-    confidence = body.get("confidence")
+    try:
+        confidence = float(body.get("confidence", ""))
+    except (TypeError, ValueError):
+        confidence = None
     if crop_key not in CROP_NAMES or not isinstance(label, str) or label not in labels:
         return jsonify(error="The crop or scan result is not recognized."), 400
-    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
+    if confidence is None or not np.isfinite(confidence) or not 0 <= confidence <= 1:
         return jsonify(error="The scan confidence is invalid."), 400
+
+    photo = request.files.get("photo")
+    if photo is None:
+        return jsonify(error="Choose a crop photo before requesting an explanation."), 400
+    raw = photo.read()
+    try:
+        Image.open(io.BytesIO(raw)).verify()
+        image = Image.open(io.BytesIO(raw)).convert("RGB")
+        image.thumbnail((768, 768))
+        image_buffer = io.BytesIO()
+        image.save(image_buffer, format="JPEG", quality=82, optimize=True)
+    except Exception:
+        return jsonify(error="That file is not a valid image."), 400
 
     language = "Kannada" if body.get("language") == "kn" else "English"
     prompt = (
-        "You are AgriAI, a careful agricultural education assistant. Explain this screening result "
+        "You are AgriAI, a careful agricultural education assistant. Look at the attached crop photo and explain this screening result "
         f"in {language}, using short, simple sentences. Crop: {CROP_NAMES[crop_key]}. "
         f"Model result: {label}. Model confidence: {round(float(confidence) * 100)}%. "
-        "Say this is a screening result, not a confirmed diagnosis. Give a brief plain-language meaning, "
+        "Briefly say whether visible signs in the photo seem consistent with the model result. "
+        "Treat this as screening, not a confirmed diagnosis. Give a brief plain-language meaning, "
         "two safe non-chemical checks or care steps, and when to consult a local agricultural officer. "
         "Do not name pesticides or fungicides, give chemical doses, or invent weather, location, or causes. "
-        "Keep the answer under 100 words."
+        "Keep the answer under 70 words."
     )
 
     try:
         client = genai.Client(api_key=api_key)
         result = client.interactions.create(
             model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
-            input=prompt,
+            input=[
+                {"type": "text", "text": prompt},
+                {
+                    "type": "image",
+                    "data": base64.b64encode(image_buffer.getvalue()).decode("ascii"),
+                    "mime_type": "image/jpeg",
+                },
+            ],
+            generation_config={"thinking_level": "low"},
         )
         explanation = (result.output_text or "").strip()
         if not explanation:

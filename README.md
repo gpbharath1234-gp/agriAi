@@ -37,7 +37,7 @@ The app stores accounts in SQLite. Render's default service filesystem is tempor
 
 Only files written under the disk's mount path persist. Free web services cannot attach persistent disks. Render Postgres is an alternative for relational data, but its free databases expire after 30 days; choose a paid database for long-term account storage. See [Render's storage guide](https://render.com/docs/disks) and [free plan limits](https://render.com/docs/free).
 
-The app uses the existing disease model for predictions. When `GEMINI_API_KEY` is set, the **Explain this scan** button sends only the crop name, predicted label, and confidence to Gemini; it does not send the uploaded photo. The optional model name can be changed with `GEMINI_MODEL` (defaults to `gemini-3.8-flash`).
+The app uses the existing disease model for predictions. When `GEMINI_API_KEY` is set, the **Explain this scan** button sends the crop name, predicted label, confidence, and a resized JPEG of the crop photo to Gemini for an image-based explanation. The photo is resized to at most 768 pixels before it is sent. The request uses low thinking and a short response to reduce latency; actual response time depends on the Gemini service and network. The optional model name can be changed with `GEMINI_MODEL` (defaults to `gemini-3.8-flash`).
 
 ## Important notes
 - Keep `app.py`, `CropGuard_v4.html`, `login.html`, `cropguard_full.keras`, and `cropguard_labels.json` in the same folder.
