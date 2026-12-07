@@ -19,6 +19,8 @@ import streamlit as st
 from PIL import Image
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import gemini_features
+
 
 st.set_page_config(page_title="AgriAI · Smart Agriculture", page_icon="🌱", layout="wide")
 
@@ -145,6 +147,85 @@ SAMPLE_RATES = {key: crop["price"] for key, crop in CROPS.items()}
 LOGIN_FAILURES = {}
 RATE_LIMIT_SECONDS = 900
 MAX_LOGIN_FAILURES = 8
+MAX_GEMINI_CALLS = 25
+
+
+def check_gemini_rate_limit():
+    now = time.time()
+    recent = [t for t in st.session_state.get("explain_times", []) if now - t < RATE_LIMIT_SECONDS]
+    if len(recent) >= MAX_GEMINI_CALLS:
+        st.warning(tx(
+            "You have reached the 15-minute AI request limit. Please wait a few minutes and try again.",
+            "15 ನಿಮಿಷಗಳ AI ವಿನಂತಿ ಮಿತಿಯನ್ನು ತಲುಪಿದ್ದೀರಿ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+        ))
+        return False
+    recent.append(now)
+    st.session_state.explain_times = recent
+    return True
+
+
+def render_gemini_missing_caption():
+    st.caption(tx(
+        "To enable Gemini AI features locally, add GEMINI_API_KEY to .streamlit/secrets.toml.",
+        "ಸ್ಥಳೀಯವಾಗಿ Gemini AI ಸೇವೆಗಳನ್ನು ಪಡೆಯಲು .streamlit/secrets.toml ಫೈಲ್‌ನಲ್ಲಿ GEMINI_API_KEY ಸೇರಿಸಿ.",
+    ))
+
+
+def render_voice_capture(key_prefix, api_key, target_state_key, *, label=None):
+    """Render mic recorder / audio upload and transcribe into target_state_key."""
+    prompt_label = label or tx("Record or upload a voice note (English / ಕನ್ನಡ)", "ಧ್ವನಿ ಟಿಪ್ಪಣಿಯನ್ನು ರೆಕಾರ್ಡ್ ಅಥವಾ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ (English / ಕನ್ನಡ)")
+    audio_file = None
+    if hasattr(st, "audio_input"):
+        audio_file = st.audio_input(prompt_label, key=f"{key_prefix}_mic")
+    if audio_file is None:
+        audio_file = st.file_uploader(
+            tx("Or upload an audio clip", "ಅಥವಾ ಆಡಿಯೋ ಕ್ಲಿಪ್ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ"),
+            type=["wav", "mp3", "m4a", "ogg"],
+            key=f"{key_prefix}_upload",
+        )
+    if audio_file is not None and st.button(tx("🎙️ Transcribe voice note", "🎙️ ಧ್ವನಿಯನ್ನು ಪಠ್ಯಕ್ಕೆ ಪರಿವರ್ತಿಸಿ"), key=f"{key_prefix}_transcribe"):
+        if check_gemini_rate_limit():
+            try:
+                with st.spinner(tx("Transcribing audio with Gemini…", "Gemini ಮೂಲಕ ಧ್ವನಿಯನ್ನು ಪಠ್ಯಕ್ಕೆ ಪರಿವರ್ತಿಸಲಾಗುತ್ತಿದೆ…")):
+                    transcript = gemini_features.transcribe_field_audio(
+                        api_key,
+                        audio_file.getvalue(),
+                        mime_type=getattr(audio_file, "type", None) or "audio/wav",
+                        language=st.session_state.get("language", "English"),
+                    )
+                st.session_state[target_state_key] = transcript
+                st.success(tx("Voice note transcribed.", "ಧ್ವನಿ ಟಿಪ್ಪಣಿ ಪಠ್ಯವಾಗಿದೆ."))
+            except Exception:
+                st.error(tx("Could not transcribe that audio clip. Please try again.", "ಈ ಆಡಿಯೋ ಕ್ಲಿಪ್ ಅನ್ನು ಪಠ್ಯಕ್ಕೆ ಪರಿವರ್ತಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
+
+
+def render_tts_player(text_to_speak, button_label, state_key, api_key):
+    """Synthesize and play WAV speech for English or Kannada text."""
+    language = st.session_state.get("language", "English")
+    cache_tag = (language, text_to_speak)
+    if st.button(button_label, key=f"{state_key}_btn"):
+        if check_gemini_rate_limit():
+            try:
+                with st.spinner(tx("Generating spoken audio…", "ಧ್ವನಿ ಮಾರ್ಗದರ್ಶನ ಸಿದ್ಧಪಡಿಸಲಾಗುತ್ತಿದೆ…")):
+                    wav_bytes = gemini_features.synthesize_guidance_audio(
+                        api_key,
+                        text_to_speak,
+                        language=language,
+                    )
+                st.session_state[state_key] = (cache_tag, wav_bytes)
+            except Exception:
+                st.error(tx("Voice playback is currently unavailable.", "ಧ್ವನಿ ಪ್ಲೇಬ್ಯಾಕ್ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
+    cached = st.session_state.get(state_key)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == cache_tag and cached[1]:
+        st.audio(cached[1], format="audio/wav")
+
+
+def render_citations(citations, queries=None):
+    if queries:
+        st.caption(tx("Search queries", "ಹುಡುಕಾಟ ಪ್ರಶ್ನೆಗಳು") + ": " + " · ".join(queries))
+    if citations:
+        links = " · ".join(f"[{item['title']}]({item['url']})" for item in citations[:5])
+        st.caption(tx("Sources", "ಮೂಲಗಳು") + ": " + links)
 
 
 def get_user_by_id(user_id):
@@ -458,49 +539,113 @@ def render_scan_result(result):
     st.caption(tx("AI screening only. Confirm with a local agriculture expert before treatment.", "ಇದು AI ಪ್ರಾಥಮಿಕ ಪರಿಶೀಲನೆ ಮಾತ್ರ. ಚಿಕಿತ್ಸೆಗೂ ಮೊದಲು ಸ್ಥಳೀಯ ಕೃಷಿ ತಜ್ಞರಿಂದ ದೃಢಪಡಿಸಿಕೊಳ್ಳಿ."))
 
     key = setting("GEMINI_API_KEY")
-    explain_label = tx("✨ Explain this scan", "✨ ಈ ಪರಿಶೀಲನೆಯನ್ನು ವಿವರಿಸಿ")
+    st.divider()
+    st.subheader(tx("Gemini AI Assistant", "Gemini AI ಸಹಾಯಕ"))
     if not key:
-        st.button(explain_label, key="explain_scan_disabled", disabled=True)
-        st.caption(tx("To enable explanations locally, add GEMINI_API_KEY to .streamlit/secrets.toml. A key saved in Render is not available to this local app.", "ಸ್ಥಳೀಯವಾಗಿ ವಿವರಣೆ ಪಡೆಯಲು .streamlit/secrets.toml ಫೈಲ್‌ನಲ್ಲಿ GEMINI_API_KEY ಸೇರಿಸಿ. Render‌ನಲ್ಲಿ ಉಳಿಸಿದ ಕೀ ಈ ಸ್ಥಳೀಯ ಆ್ಯಪ್‌ಗೆ ಸಿಗುವುದಿಲ್ಲ."))
-    elif st.button(explain_label, key="explain_scan"):
-        now = time.time()
-        recent = [t for t in st.session_state.get("explain_times", []) if now - t < RATE_LIMIT_SECONDS]
-        if len(recent) >= 8:
-            st.warning(tx("You have requested several explanations. Please wait 15 minutes and try again.", "ನೀವು ಹಲವು ವಿವರಣೆಗಳನ್ನು ಕೇಳಿದ್ದೀರಿ. 15 ನಿಮಿಷ ಕಾಯ್ದು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
+        st.button(tx("🎯 Run calibrated photo triage", "🎯 ಫೋಟೋ ಗುಣಮಟ್ಟ ಮತ್ತು ತೀವ್ರತೆ ಪರೀಕ್ಷಿಸಿ"), key="triage_disabled", disabled=True)
+        st.button(tx("✨ Generate bilingual diagnosis", "✨ ದ್ವಿಭಾಷಾ AI ವಿಶ್ಲೇಷಣೆ ಪಡೆಯಿರಿ"), key="explain_scan_disabled", disabled=True)
+        render_gemini_missing_caption()
+        return
+
+    with st.expander(tx("Optional field notes or voice symptom description", "ಐಚ್ಛಿಕ ಕ್ಷೇತ್ರ ಟಿಪ್ಪಣಿ ಅಥವಾ ಧ್ವನಿ ವಿವರಣೆ"), expanded=False):
+        render_voice_capture("scan_voice", key, "scan_field_notes")
+        field_notes = st.text_area(
+            tx("Field notes (symptoms, days since onset, soil moisture)", "ಕ್ಷೇತ್ರ ಟಿಪ್ಪಣಿ (ಲಕ್ಷಣಗಳು, ಎಷ್ಟು ದಿನಗಳಿಂದ, ಮಣ್ಣಿನ ತೇವಾಂಶ)"),
+            key="scan_field_notes",
+            max_chars=400,
+            height=80,
+        )
+
+    col_triage, col_diag = st.columns(2)
+    with col_triage:
+        if st.button(tx("🎯 Calibrated photo triage", "🎯 ಫೋಟೋ ತೀವ್ರತೆ ಪರೀಕ್ಷಿಸಿ"), key="run_triage"):
+            if check_gemini_rate_limit():
+                try:
+                    with st.spinner(tx("Evaluating photo quality and severity…", "ಚಿತ್ರದ ಗುಣಮಟ್ಟ ಮತ್ತು ತೀವ್ರತೆಯನ್ನು ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ…")):
+                        st.session_state.scan_triage = gemini_features.triage_crop_photo(
+                            key,
+                            result["photo"],
+                            expected_crop=result["crop"],
+                            notes=field_notes,
+                        )
+                except Exception:
+                    st.error(tx("Calibrated photo triage is currently unavailable.", "ಫೋಟೋ ತೀವ್ರತೆ ಪರೀಕ್ಷೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
+
+    with col_diag:
+        if st.button(tx("✨ Bilingual AI diagnosis", "✨ ದ್ವಿಭಾಷಾ AI ವಿಶ್ಲೇಷಣೆ ಪಡೆಯಿರಿ"), type="primary", key="explain_scan"):
+            if check_gemini_rate_limit():
+                try:
+                    with st.spinner(tx("Generating structured English + ಕನ್ನಡ guidance…", "ಇಂಗ್ಲಿಷ್ ಮತ್ತು ಕನ್ನಡ ಮಾರ್ಗದರ್ಶನ ಸಿದ್ಧಪಡಿಸಲಾಗುತ್ತಿದೆ…")):
+                        report = gemini_features.diagnose_crop_photo(
+                            key,
+                            result["photo"],
+                            crop_name=crop["name"],
+                            scan_label=label,
+                            scan_confidence=confidence,
+                            notes=field_notes,
+                            triage=st.session_state.get("scan_triage"),
+                            model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                        )
+                    st.session_state.scan_diagnosis = report.model_dump()
+                    st.session_state.scan_audio_bytes = None
+                except Exception:
+                    st.error(tx("The AI diagnosis service is unavailable. Please try again later.", "AI ವಿಶ್ಲೇಷಣೆ ಸೇವೆ ಈಗ ಲಭ್ಯವಿಲ್ಲ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
+
+    triage = st.session_state.get("scan_triage")
+    if triage:
+        st.markdown(f"**{tx('Calibrated triage (Gemini Decision 1)', 'ಕ್ಯಾಲಿಬ್ರೇಟೆಡ್ ಪರಿಶೀಲನೆ (Gemini Decision 1)')}**")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric(tx("Crop photo", "ಬೆಳೆ ಚಿತ್ರ"), f"{triage['is_crop_photo']:.0%}")
+        m2.metric(tx("Photo clarity", "ಚಿತ್ರದ ಸ್ಪಷ್ಟತೆ"), f"{triage['photo_clear']:.0%}")
+        m3.metric(tx("Visible signs", "ರೋಗ ಲಕ್ಷಣ"), f"{triage['disease_signs_visible']:.0%}")
+        m4.metric(tx("Severity (0–3)", "ತೀವ್ರತೆ (0–3)"), f"{triage['severity_score']:.1f}", triage["severity_label"])
+        if triage["photo_clear"] < 0.5:
+            st.warning(tx("Photo clarity scored low. Consider retaking a sharper close-up in daylight.", "ಚಿತ್ರದ ಸ್ಪಷ್ಟತೆ ಕಡಿಮೆ ಇದೆ. ಹಗಲು ಬೆಳಕಿನಲ್ಲಿ ಹತ್ತಿರದ ಸ್ಪಷ್ಟ ಚಿತ್ರ ತೆಗೆದುಕೊಳ್ಳಿ."))
+        if triage["escalate_recommended"]:
+            st.warning(tx("Moderate-to-high visible severity detected. Share this scan with a local KVK or agriculture officer.", "ಮಧ್ಯಮದಿಂದ ಹೆಚ್ಚಿನ ತೀವ್ರತೆ ಕಂಡುಬಂದಿದೆ. ಸ್ಥಳೀಯ KVK ಅಥವಾ ಕೃಷಿ ಅಧಿಕಾರಿಗೆ ತೋರಿಸಿ."))
+
+    diagnosis = st.session_state.get("scan_diagnosis")
+    if diagnosis:
+        is_kn = st.session_state.get("language") == "ಕನ್ನಡ"
+        primary_summary = diagnosis["summary_kn"] if is_kn else diagnosis["summary_en"]
+        primary_signs = diagnosis["visible_signs_kn"] if is_kn else diagnosis["visible_signs_en"]
+        primary_steps = diagnosis["safe_next_steps_kn"] if is_kn else diagnosis["safe_next_steps_en"]
+        primary_escalation = diagnosis["escalation_guidance_kn"] if is_kn else diagnosis["escalation_guidance_en"]
+
+        if diagnosis.get("consistent_with_scan"):
+            st.success(tx("Visual signs look consistent with the screening label.", "ಕಾಣುವ ಲಕ್ಷಣಗಳು ಪ್ರಾಥಮಿಕ ಫಲಿತಾಂಶಕ್ಕೆ ಹೊಂದಿಕೆಯಾಗುತ್ತವೆ."))
         else:
-            try:
-                image = Image.open(io.BytesIO(result["photo"])).convert("RGB")
-                image.thumbnail((768, 768))
-                buffer = io.BytesIO()
-                image.save(buffer, format="JPEG", quality=82, optimize=True)
-                language = "Kannada" if st.session_state.get("language") == "ಕನ್ನಡ" else "English"
-                prompt = (
-                    "You are AgriAI, a careful agricultural education assistant. Look at the attached crop photo and explain this screening result "
-                    f"in {language}, using short, simple sentences. Crop: {crop['name']}. Model result: {label}. "
-                    f"Model confidence: {round(confidence * 100)}%. Briefly say whether visible signs seem consistent. "
-                    "Treat this as screening, not a confirmed diagnosis. Give a brief plain-language meaning, two safe non-chemical checks or care steps, "
-                    "and when to consult a local agricultural officer. Do not name pesticides or fungicides, give chemical doses, or invent weather, location, or causes. Keep under 70 words."
-                )
-                client = backend.genai.Client(api_key=key)
-                response = client.interactions.create(
-                    model=setting("GEMINI_MODEL", "gemini-3.8-flash"),
-                    input=[
-                        {"type": "text", "text": prompt},
-                        {"type": "image", "data": base64.b64encode(buffer.getvalue()).decode("ascii"), "mime_type": "image/jpeg"},
-                    ],
-                    generation_config={"thinking_level": "low"},
-                )
-                explanation = (response.output_text or "").strip()
-                if explanation:
-                    recent.append(now)
-                    st.session_state.explain_times = recent
-                    st.session_state.scan_explanation = explanation
-                else:
-                    st.error(tx("The AI could not create an explanation. Please try again.", "AI ವಿವರಣೆಯನ್ನು ರಚಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
-            except Exception:
-                st.error(tx("The AI explanation service is unavailable. Please try again later.", "AI ವಿವರಣೆ ಸೇವೆ ಈಗ ಲಭ್ಯವಿಲ್ಲ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
-    if st.session_state.get("scan_explanation"):
-        st.info(st.session_state.scan_explanation)
+            st.warning(tx("Visual signs may differ from the screening label—confirm with an expert.", "ಕಾಣುವ ಲಕ್ಷಣಗಳು ಲೇಬಲ್‌ಗಿಂತ ಭಿನ್ನವಾಗಿರಬಹುದು—ತಜ್ಞರಿಂದ ದೃಢಪಡಿಸಿಕೊಳ್ಳಿ."))
+
+        st.info(primary_summary)
+        st.markdown(f"**{tx('Visible signs', 'ಕಾಣುವ ಲಕ್ಷಣಗಳು')}**")
+        for item in primary_signs:
+            st.markdown(f"- {item}")
+        st.markdown(f"**{tx('Safe next steps', 'ಸುರಕ್ಷಿತ ಮುಂದಿನ ಕ್ರಮಗಳು')}**")
+        for item in primary_steps:
+            st.markdown(f"- {item}")
+        st.markdown(f"**{tx('When to consult an expert', 'ತಜ್ಞರನ್ನು ಯಾವಾಗ ಸಂಪರ್ಕಿಸಬೇಕು')}:** {primary_escalation}")
+
+        secondary_label = tx("Read in ಕನ್ನಡ", "Read in English")
+        with st.expander(secondary_label):
+            sec_summary = diagnosis["summary_en"] if is_kn else diagnosis["summary_kn"]
+            sec_signs = diagnosis["visible_signs_en"] if is_kn else diagnosis["visible_signs_kn"]
+            sec_steps = diagnosis["safe_next_steps_en"] if is_kn else diagnosis["safe_next_steps_kn"]
+            sec_esc = diagnosis["escalation_guidance_en"] if is_kn else diagnosis["escalation_guidance_kn"]
+            st.write(sec_summary)
+            for item in sec_signs:
+                st.markdown(f"- {item}")
+            for item in sec_steps:
+                st.markdown(f"- {item}")
+            st.write(sec_esc)
+
+        spoken_text = " ".join([primary_summary, *primary_steps, primary_escalation])
+        render_tts_player(
+            spoken_text,
+            tx("🔊 Listen to guidance", "🔊 ಮಾರ್ಗದರ್ಶನವನ್ನು ಕೇಳಿ"),
+            "scan_audio_bytes",
+            key,
+        )
 
 
 def page_home(user):
@@ -510,11 +655,12 @@ def page_home(user):
     """, unsafe_allow_html=True)
     st.caption(f"{tx('Welcome back', 'ಮತ್ತೆ ಸ್ವಾಗತ')}, {user['name']}.")
     st.warning(tx("AI results are screening guidance. Confirm crop problems with a local agriculture expert before treatment.", "AI ಫಲಿತಾಂಶಗಳು ಪ್ರಾಥಮಿಕ ಪರಿಶೀಲನೆ ಮಾತ್ರ. ಚಿಕಿತ್ಸೆಗೂ ಮೊದಲು ಸ್ಥಳೀಯ ಕೃಷಿ ತಜ್ಞರಿಂದ ದೃಢಪಡಿಸಿಕೊಳ್ಳಿ."))
-    cols = st.columns(3)
+    cols = st.columns(4)
     cards = [
-        ("📷", tx("Scan a crop", "ಬೆಳೆ ಪರಿಶೀಲಿಸಿ"), tx("Upload a clear leaf or stem photo for an AI screening.", "AI ಪರಿಶೀಲನೆಗೆ ಎಲೆ ಅಥವಾ ಕಾಂಡದ ಸ್ಪಷ್ಟ ಚಿತ್ರವನ್ನು ಅಪ್‌ಲೋಡ್ ಮಾಡಿ.")),
+        ("📷", tx("Scan a crop", "ಬೆಳೆ ಪರಿಶೀಲಿಸಿ"), tx("Upload a photo for calibrated triage and bilingual Gemini guidance.", "ಕ್ಯಾಲಿಬ್ರೇಟೆಡ್ ತೀವ್ರತೆ ಪರೀಕ್ಷೆ ಮತ್ತು ದ್ವಿಭಾಷಾ Gemini ಮಾರ್ಗದರ್ಶನಕ್ಕೆ ಚಿತ್ರ ಅಪ್‌ಲೋಡ್ ಮಾಡಿ.")),
+        ("🎙️", tx("Field Advisor", "ಕೃಷಿ ಸಲಹೆಗಾರ"), tx("Ask crop, weather, or price questions by text or voice.", "ಬೆಳೆ, ಹವಾಮಾನ ಅಥವಾ ದರದ ಪ್ರಶ್ನೆಗಳನ್ನು ಪಠ್ಯ ಅಥವಾ ಧ್ವನಿಯಲ್ಲಿ ಕೇಳಿ.")),
         ("🌾", tx("Explore crops", "ಬೆಳೆಗಳ ಮಾಹಿತಿ"), tx("See growing conditions for five supported crops.", "ಬೆಂಬಲಿತ ಐದು ಬೆಳೆಗಳ ಬೆಳವಣಿಗೆ ಮಾಹಿತಿಯನ್ನು ನೋಡಿ.")),
-        ("₹", tx("Market rates", "ಮಾರುಕಟ್ಟೆ ದರ"), tx("View shared indicative rates and their date and source.", "ದರಗಳ ದಿನಾಂಕ ಮತ್ತು ಮೂಲದೊಂದಿಗೆ ಸೂಚಕ ಮಾರುಕಟ್ಟೆ ಬೆಲೆಗಳನ್ನು ನೋಡಿ.")),
+        ("₹", tx("Market rates", "ಮಾರುಕಟ್ಟೆ ದರ"), tx("View shared rates and check live APMC prices via Search.", "ಹಂಚಿದ ದರಗಳು ಮತ್ತು ನೇರ APMC ಮಾರುಕಟ್ಟೆ ಬೆಲೆಗಳನ್ನು ನೋಡಿ.")),
     ]
     for col, (icon, title, text) in zip(cols, cards):
         with col:
@@ -552,7 +698,9 @@ def page_scan():
                 st.session_state.last_scan = None
             else:
                 st.session_state.last_scan = result
-                st.session_state.scan_explanation = ""
+                st.session_state.scan_triage = None
+                st.session_state.scan_diagnosis = None
+                st.session_state.scan_audio_bytes = None
                 st.session_state.recent_scans.insert(0, {"crop": result["crop"], "label": result["results"][0]["label"], "date": result["date"]})
     result = st.session_state.get("last_scan")
     if result:
@@ -598,6 +746,58 @@ def page_market(user):
             st.metric(f"{crop['icon']} {crop_name(key)}", f"₹{price:,.0f}")
             st.caption(tx("per quintal", "ಪ್ರತಿ ಕ್ವಿಂಟಾಲ್‌ಗೆ"))
     st.caption(f"{tx('As of', 'ದಿನಾಂಕ')}: {rates.get('date', 'Sample')} · {tx('Source', 'ಮೂಲ')}: {rates.get('source') or tx('Not provided', 'ನಮೂದಿಸಿಲ್ಲ')}")
+
+    st.divider()
+    st.subheader(tx("🔍 Live mandi price lookup (Google Search)", "🔍 ನೇರ ಮಾರುಕಟ್ಟೆ ದರ ಹುಡುಕಾಟ (Google Search)"))
+    key = setting("GEMINI_API_KEY")
+    if not key:
+        render_gemini_missing_caption()
+    else:
+        col_c, col_m = st.columns(2)
+        with col_c:
+            market_crop = st.selectbox(
+                tx("Crop", "ಬೆಳೆ"),
+                list(CROPS.keys()),
+                format_func=lambda k: f"{CROPS[k]['icon']} {crop_name(k)}",
+                key="live_market_crop",
+            )
+        with col_m:
+            market_place = st.text_input(
+                tx("APMC / District / State", "APMC / ಜಿಲ್ಲೆ / ರಾಜ್ಯ"),
+                value="Karnataka",
+                max_chars=80,
+                key="live_market_place",
+            )
+        if st.button(tx("Check live mandi rates", "ನೇರ ಮಾರುಕಟ್ಟೆ ದರ ಪರಿಶೀಲಿಸಿ"), key="check_live_market"):
+            if check_gemini_rate_limit():
+                try:
+                    with st.spinner(tx("Searching recent mandi prices…", "ಇತ್ತೀಚಿನ ಮಾರುಕಟ್ಟೆ ದರಗಳನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ…")):
+                        query = (
+                            f"Find the latest APMC / mandi market price range per quintal for {CROPS[market_crop]['name']} "
+                            f"in or near {market_place or 'Karnataka'}. Summarize modal, min, and max prices if available and note the reporting date."
+                        )
+                        st.session_state.market_live_brief = gemini_features.ask_field_advisor(
+                            key,
+                            query,
+                            language=st.session_state.get("language", "English"),
+                            location=market_place,
+                            crop=CROPS[market_crop]["name"],
+                            model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                        )
+                        st.session_state.market_live_audio = None
+                except Exception:
+                    st.error(tx("Live market search is currently unavailable.", "ನೇರ ಮಾರುಕಟ್ಟೆ ಹುಡುಕಾಟ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
+        live_brief = st.session_state.get("market_live_brief")
+        if live_brief:
+            st.info(live_brief["text"])
+            render_citations(live_brief.get("citations"), live_brief.get("search_queries"))
+            render_tts_player(
+                live_brief["text"],
+                tx("🔊 Listen to market summary", "🔊 ಮಾರುಕಟ್ಟೆ ಸಾರಾಂಶ ಕೇಳಿ"),
+                "market_live_audio",
+                key,
+            )
+
     admin = is_admin(user)
     if not admin:
         st.info(tx("Rates are read-only for this account. The project owner maintains the shared rates.", "ಈ ಖಾತೆಯಲ್ಲಿ ದರಗಳನ್ನು ನೋಡಬಹುದು, ಬದಲಾಯಿಸಲಾಗುವುದಿಲ್ಲ. ಯೋಜನೆಯ ಮಾಲೀಕರು ದರಗಳನ್ನು ನಿರ್ವಹಿಸುತ್ತಾರೆ."))
@@ -667,7 +867,40 @@ def page_learn():
         st.write(tx("Common warning signs include leaf spots, yellowing, wilting, powdery growth, holes, webbing, or fruit rot. Photograph both sides of the leaf and the whole plant.", "ಎಲೆ ಮಚ್ಚೆ, ಹಳದಿ ಬಣ್ಣ, ಬಾಡುವಿಕೆ, ಪುಡಿಯಂತಹ ಬೆಳವಣಿಗೆ, ರಂಧ್ರ, ಜಾಲ ಅಥವಾ ಹಣ್ಣಿನ ಕೊಳೆ ಸಾಮಾನ್ಯ ಎಚ್ಚರಿಕೆಯ ಲಕ್ಷಣಗಳು. ಎಲೆಯ ಎರಡೂ ಬದಿಗಳು ಮತ್ತು ಪೂರ್ಣ ಸಸ್ಯದ ಚಿತ್ರ ತೆಗೆದುಕೊಳ್ಳಿ."))
         st.caption(tx("AI output is a screening aid, not a confirmed diagnosis. Seek local extension advice before treatment.", "AI ಫಲಿತಾಂಶವು ಪ್ರಾಥಮಿಕ ಪರಿಶೀಲನೆ ಮಾತ್ರ; ದೃಢ ರೋಗನಿರ್ಣಯವಲ್ಲ. ಚಿಕಿತ್ಸೆಗೂ ಮೊದಲು ಸ್ಥಳೀಯ ಕೃಷಿ ಸಲಹೆ ಪಡೆಯಿರಿ."))
     with st.expander(tx("Pest and disease alerts", "ಕೀಟ ಮತ್ತು ರೋಗ ಎಚ್ಚರಿಕೆಗಳು")):
-        st.write(tx("No live regional alert feed is connected yet. Check notices from your state agriculture department, KVK, or local extension office.", "ಪ್ರಸ್ತುತ ಸ್ಥಳೀಯ ಎಚ್ಚರಿಕೆಗಳ ನೇರ ಮಾಹಿತಿ ಸಂಪರ್ಕಗೊಂಡಿಲ್ಲ. ರಾಜ್ಯ ಕೃಷಿ ಇಲಾಖೆ, KVK ಅಥವಾ ಸ್ಥಳೀಯ ಕೃಷಿ ಕಚೇರಿಯ ಸೂಚನೆಗಳನ್ನು ಪರಿಶೀಲಿಸಿ."))
+        st.write(tx("Check live agricultural advisories below or verify notices from your state agriculture department, KVK, or local extension office.", "ಕೆಳಗಿನ ನೇರ ಕೃಷಿ ಸಲಹೆಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ಅಥವಾ ರಾಜ್ಯ ಕೃಷಿ ಇಲಾಖೆ, KVK ಅಥವಾ ಸ್ಥಳೀಯ ಕೃಷಿ ಕಚೇರಿಯ ಸೂಚನೆಗಳನ್ನು ನೋಡಿ."))
+        key = setting("GEMINI_API_KEY")
+        if not key:
+            render_gemini_missing_caption()
+        else:
+            alert_col1, alert_col2 = st.columns(2)
+            with alert_col1:
+                alert_region = st.text_input(tx("District / Region", "ಜಿಲ್ಲೆ / ಪ್ರದೇಶ"), value="Karnataka", key="alert_region")
+            with alert_col2:
+                alert_crop = st.selectbox(
+                    tx("Crop", "ಬೆಳೆ"),
+                    ["All", *CROPS.keys()],
+                    format_func=lambda k: tx("All supported crops", "ಎಲ್ಲಾ ಬೆಂಬಲಿತ ಬೆಳೆಗಳು") if k == "All" else crop_name(k),
+                    key="alert_crop",
+                )
+            if st.button(tx("🛰️ Check live regional alerts", "🛰️ ಪ್ರಾದೇಶಿಕ ಎಚ್ಚರಿಕೆಗಳನ್ನು ಪರಿಶೀಲಿಸಿ"), key="check_alerts"):
+                if check_gemini_rate_limit():
+                    try:
+                        crop_label = "Rice, Maize, Tomato, Arecanut, Ragi" if alert_crop == "All" else CROPS[alert_crop]["name"]
+                        with st.spinner(tx("Searching regional crop & weather advisories…", "ಪ್ರಾದೇಶಿಕ ಬೆಳೆ ಮತ್ತು ಹವಾಮಾನ ಸಲಹೆಗಳನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ…")):
+                            st.session_state.learn_live_alerts = gemini_features.ask_field_advisor(
+                                key,
+                                f"Find recent seasonal weather, pest, or disease advisories for {crop_label} farmers in {alert_region or 'Karnataka'}. Keep it concise and actionable.",
+                                language=st.session_state.get("language", "English"),
+                                location=alert_region,
+                                crop=crop_label,
+                                model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                            )
+                    except Exception:
+                        st.error(tx("Live alert search is currently unavailable.", "ನೇರ ಎಚ್ಚರಿಕೆ ಹುಡುಕಾಟ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
+            alerts_res = st.session_state.get("learn_live_alerts")
+            if alerts_res:
+                st.info(alerts_res["text"])
+                render_citations(alerts_res.get("citations"), alerts_res.get("search_queries"))
     with st.expander(tx("Location and nearby services", "ಸ್ಥಳ ಮತ್ತು ಹತ್ತಿರದ ಸೇವೆಗಳು")):
         location = st.text_input(tx("Village / taluk / PIN code", "ಗ್ರಾಮ / ತಾಲೂಕು / ಪಿನ್ ಕೋಡ್"), key="manual_location")
         if location:
@@ -677,6 +910,111 @@ def page_learn():
     st.subheader(tx("Help and contact", "ಸಹಾಯ ಮತ್ತು ಸಂಪರ್ಕ"))
     st.write(tx("For urgent crop issues, contact your nearest Krishi Vigyan Kendra (KVK), agriculture department, or university extension service.", "ತುರ್ತು ಬೆಳೆ ಸಮಸ್ಯೆಗೆ ಹತ್ತಿರದ ಕೃಷಿ ವಿಜ್ಞಾನ ಕೇಂದ್ರ (KVK), ಕೃಷಿ ಇಲಾಖೆ ಅಥವಾ ವಿಶ್ವವಿದ್ಯಾಲಯದ ಕೃಷಿ ವಿಸ್ತರಣಾ ಸೇವೆಯನ್ನು ಸಂಪರ್ಕಿಸಿ."))
     st.markdown(tx("Project contact", "ಯೋಜನೆಯ ಸಂಪರ್ಕ") + ": [+91 89712 70160](tel:+918971270160)")
+
+
+def page_advisor():
+    st.title(tx("AgriAI Field Advisor", "AgriAI ಕೃಷಿ ಸಲಹೆಗಾರ"))
+    st.caption(tx(
+        "Ask questions by text or voice in English or ಕನ್ನಡ—backed by stateful memory and live Google Search grounding.",
+        "English ಅಥವಾ ಕನ್ನಡದಲ್ಲಿ ಪಠ್ಯ ಅಥವಾ ಧ್ವನಿಯ ಮೂಲಕ ಪ್ರಶ್ನೆ ಕೇಳಿ—ನೇರ Google Search ಆಧಾರಿತ ಮಾರ್ಗದರ್ಶನ.",
+    ))
+    key = setting("GEMINI_API_KEY")
+    if not key:
+        render_gemini_missing_caption()
+        return
+
+    c1, c2, c3 = st.columns([1.2, 1.2, 0.8])
+    with c1:
+        advisor_crop = st.selectbox(
+            tx("Crop focus", "ಬೆಳೆ ಆಯ್ಕೆ"),
+            ["All", *CROPS.keys()],
+            format_func=lambda k: tx("All crops", "ಎಲ್ಲಾ ಬೆಳೆಗಳು") if k == "All" else f"{CROPS[k]['icon']} {crop_name(k)}",
+            key="advisor_crop",
+        )
+    with c2:
+        advisor_location = st.text_input(
+            tx("District / Taluk / Market", "ಜಿಲ್ಲೆ / ತಾಲೂಕು / ಮಾರುಕಟ್ಟೆ"),
+            placeholder="e.g., Shivamogga, Hubballi, Mysuru",
+            key="advisor_location",
+        )
+    with c3:
+        st.write("")
+        if st.button(tx("🔄 New chat", "🔄 ಹೊಸ ಚಾಟ್"), key="advisor_reset"):
+            st.session_state.advisor_messages = []
+            st.session_state.advisor_interaction_id = None
+            st.session_state.advisor_latest_audio = None
+            st.session_state.advisor_voice_draft = ""
+            st.rerun()
+
+    starters = [
+        tx("Today's mandi rates in Karnataka", "ಕರ್ನಾಟಕದ ಇಂದಿನ ಮಾರುಕಟ್ಟೆ ದರ"),
+        tx("Arecanut Koleroga monsoon precautions", "ಅಡಿಕೆ ಕೊಳೆರೋಗ ಮುಂಜಾಗ್ರತಾ ಕ್ರಮಗಳು"),
+        tx("Tomato leaf curl early checks", "ಟೊಮೇಟೊ ಎಲೆ ಮುದುಡುವಿಕೆ ಪ್ರಾಥಮಿಕ ತಪಾಸಣೆ"),
+        tx("Rice nursery water & weed tips", "ಭತ್ತದ ಸಸಿಮಡಿ ನೀರು ಮತ್ತು ಕಳೆ ಸಲಹೆ"),
+    ]
+    starter_cols = st.columns(len(starters))
+    chosen_prompt = None
+    for idx, (col, prompt_text) in enumerate(zip(starter_cols, starters)):
+        with col:
+            if st.button(prompt_text, key=f"advisor_starter_{idx}"):
+                chosen_prompt = prompt_text
+
+    with st.expander(tx("🎙️ Ask by voice (English / ಕನ್ನಡ)", "🎙️ ಧ್ವನಿಯ ಮೂಲಕ ಕೇಳಿ (English / ಕನ್ನಡ)"), expanded=False):
+        render_voice_capture("advisor_voice", key, "advisor_voice_draft")
+        if st.session_state.get("advisor_voice_draft"):
+            edited_voice = st.text_area(
+                tx("Transcribed question", "ಪಠ್ಯವಾದ ಪ್ರಶ್ನೆ"),
+                value=st.session_state["advisor_voice_draft"],
+                key="advisor_voice_editor",
+                height=70,
+            )
+            if st.button(tx("Send voice question", "ಧ್ವನಿ ಪ್ರಶ್ನೆ ಕಳುಹಿಸಿ"), type="primary", key="advisor_send_voice"):
+                chosen_prompt = edited_voice
+                st.session_state.advisor_voice_draft = ""
+
+    for msg in st.session_state.get("advisor_messages", []):
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+            if msg["role"] == "assistant":
+                render_citations(msg.get("citations"), msg.get("search_queries"))
+
+    typed_prompt = st.chat_input(tx("Ask about crops, weather, pests, or mandi prices…", "ಬೆಳೆ, ಹವಾಮಾನ, ಕೀಟ ಅಥವಾ ಮಾರುಕಟ್ಟೆ ದರದ ಬಗ್ಗೆ ಕೇಳಿ…"))
+    active_prompt = chosen_prompt or typed_prompt
+
+    if active_prompt and check_gemini_rate_limit():
+        try:
+            crop_label = "All" if advisor_crop == "All" else CROPS[advisor_crop]["name"]
+            with st.spinner(tx("Consulting Gemini Advisor with Google Search…", "Google Search ಸಹಾಯದಿಂದ ಸಲಹೆ ಪಡೆಯಲಾಗುತ್ತಿದೆ…")):
+                reply = gemini_features.ask_field_advisor(
+                    key,
+                    active_prompt,
+                    language=st.session_state.get("language", "English"),
+                    location=advisor_location,
+                    crop=crop_label,
+                    previous_interaction_id=st.session_state.get("advisor_interaction_id"),
+                    model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                )
+            st.session_state.advisor_interaction_id = reply.get("interaction_id")
+            st.session_state.advisor_latest_audio = None
+            st.session_state.advisor_messages.append({"role": "user", "content": active_prompt})
+            st.session_state.advisor_messages.append({
+                "role": "assistant",
+                "content": reply["text"],
+                "citations": reply.get("citations", []),
+                "search_queries": reply.get("search_queries", []),
+            })
+            st.rerun()
+        except Exception:
+            st.error(tx("The Field Advisor is unavailable right now. Please try again.", "ಕೃಷಿ ಸಲಹೆಗಾರ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
+
+    messages = st.session_state.get("advisor_messages", [])
+    if messages and messages[-1]["role"] == "assistant":
+        render_tts_player(
+            messages[-1]["content"],
+            tx("🔊 Listen to latest reply", "🔊 ಕೊನೆಯ ಉತ್ತರವನ್ನು ಕೇಳಿ"),
+            "advisor_latest_audio",
+            key,
+        )
 
 
 def page_settings(user):
@@ -719,6 +1057,10 @@ def main():
         st.session_state.last_scan = None
     if "language" not in st.session_state:
         st.session_state.language = "English"
+    if "advisor_messages" not in st.session_state:
+        st.session_state.advisor_messages = []
+    if "advisor_interaction_id" not in st.session_state:
+        st.session_state.advisor_interaction_id = None
 
     user = st.session_state.user
     if user:
@@ -739,6 +1081,7 @@ def main():
         page_names = {
             "Home": tx("Home", "ಮುಖಪುಟ"),
             "Scan": tx("Scan", "ಬೆಳೆ ಪರಿಶೀಲನೆ"),
+            "Field Advisor": tx("Field Advisor", "ಕೃಷಿ ಸಲಹೆಗಾರ"),
             "Crops": tx("Crops", "ಬೆಳೆಗಳು"),
             "Market": tx("Market", "ಮಾರುಕಟ್ಟೆ ದರ"),
             "Tools": tx("Tools", "ಕೃಷಿ ಸಾಧನಗಳು"),
@@ -749,13 +1092,23 @@ def main():
         if st.button(tx("Log out", "ಲಾಗ್ ಔಟ್")):
             st.session_state.user = None
             st.session_state.last_scan = None
-            st.session_state.scan_explanation = ""
+            st.session_state.scan_triage = None
+            st.session_state.scan_diagnosis = None
+            st.session_state.scan_audio_bytes = None
+            st.session_state.scan_field_notes = ""
+            st.session_state.advisor_messages = []
+            st.session_state.advisor_interaction_id = None
+            st.session_state.advisor_latest_audio = None
+            st.session_state.market_live_brief = None
+            st.session_state.learn_live_alerts = None
             st.rerun()
 
     if page == "Home":
         page_home(user)
     elif page == "Scan":
         page_scan()
+    elif page == "Field Advisor":
+        page_advisor()
     elif page == "Crops":
         page_crops()
     elif page == "Market":

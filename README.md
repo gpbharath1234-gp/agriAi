@@ -2,7 +2,8 @@
 
 ## Contents
 - `app.py`: Flask backend, SQLite registration/login, protected dashboard, `/predict` endpoint and optional AI scan explanations.
-- `streamlit_app.py`: Streamlit version with a responsive, Figma-inspired AgriAI landing page and sign-in, crop scanning, crop information, market rates, calculators, learning/support, and settings pages. Settings includes the app language and profile name. It reuses the existing model and image checks from `app.py`.
+- `streamlit_app.py`: Streamlit version with a responsive, Figma-inspired AgriAI landing page and sign-in, crop scanning, calibrated photo triage, bilingual AI diagnosis, voice-enabled Field Advisor, crop information, live & shared market rates, calculators, learning/support, and settings pages. Settings includes the app language and profile name. It reuses the existing model and image checks from `app.py`.
+- `gemini_features.py`: Gemini API integrations using the `google-genai` Interactions and Decisions APIs (`gemini-4-hydrogen`, `gemini-decision-1`, `gemini-3.5-transcribe`, `gemini-3.8-flash-tts`, and `google_search` grounding).
 - `static/images/`: locally hosted, optimized Figma photo assets used by the Streamlit design.
 - `login.html`: sign-in and registration page for the existing Flask deployment.
 - `CropGuard_v4.html`: upgraded AgriAI dashboard (five crops, scan flow, calculators, library, alerts, location and support panels).
@@ -62,7 +63,11 @@ Crop identification is automatic: the disease model's class probabilities are gr
 
 Disease results include local English and Kannada descriptions, possible signs, and safe checks. They are general screening guidance, not a confirmed diagnosis or treatment prescription. Ask a local agriculture officer to confirm before treatment.
 
-When `GEMINI_API_KEY` is set, the **Explain this scan** button sends the crop name, predicted label, confidence, and a resized JPEG of the crop photo to Gemini for an image-based explanation. The photo is resized to at most 768 pixels before it is sent. The request uses low thinking and a short response to reduce latency; actual response time depends on the Gemini service and network. The optional model name can be changed with `GEMINI_MODEL` (defaults to `gemini-3.8-flash`).
+When `GEMINI_API_KEY` is set, the Streamlit app enables four Gemini API capabilities via `gemini_features.py`:
+- **Calibrated Photo Triage (`gemini-decision-1`)**: Evaluates crop match, photo clarity, symptom presence, and severity (0–3) with zero output tokens.
+- **Structured Bilingual Diagnosis (`gemini-4-hydrogen`)**: Produces a JSON-validated English and ಕನ್ನಡ screening summary, visible signs, safe non-chemical next steps, and escalation guidance from the resized crop photo (max 768 px) plus optional farmer notes.
+- **Bilingual Voice Notes & Audio Playback (`gemini-3.5-transcribe` & `gemini-3.8-flash-tts`)**: Transcribes English/Kannada voice notes and reads crop guidance or advisor replies aloud as WAV audio.
+- **Grounded Field Advisor & Live Market/Alert Lookup (`gemini-4-hydrogen` + `google_search`)**: Stateful multi-turn Q&A (`previous_interaction_id`) with verifiable web citations for live mandi prices and regional pest/weather advisories. The optional text model can be changed with `GEMINI_MODEL` (defaults to `gemini-4-hydrogen`).
 
 ## Important notes
 - Keep `app.py`, `CropGuard_v4.html`, `login.html`, `cropguard_full.keras`, and `cropguard_labels.json` in the same folder.

@@ -5,4 +5,5 @@ tensorflow; platform_system == "Darwin"
 tensorflow-cpu; platform_system == "Linux"
 pillow
 numpy
-google-genai
+google-genai>=3.5.0
+pydantic>=2.0
