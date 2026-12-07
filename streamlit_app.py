@@ -909,7 +909,6 @@ def page_learn():
             st.link_button(tx("Open Google Maps", "Google Maps ತೆರೆಯಿರಿ"), "https://maps.google.com")
     st.subheader(tx("Help and contact", "ಸಹಾಯ ಮತ್ತು ಸಂಪರ್ಕ"))
     st.write(tx("For urgent crop issues, contact your nearest Krishi Vigyan Kendra (KVK), agriculture department, or university extension service.", "ತುರ್ತು ಬೆಳೆ ಸಮಸ್ಯೆಗೆ ಹತ್ತಿರದ ಕೃಷಿ ವಿಜ್ಞಾನ ಕೇಂದ್ರ (KVK), ಕೃಷಿ ಇಲಾಖೆ ಅಥವಾ ವಿಶ್ವವಿದ್ಯಾಲಯದ ಕೃಷಿ ವಿಸ್ತರಣಾ ಸೇವೆಯನ್ನು ಸಂಪರ್ಕಿಸಿ."))
-    st.markdown(tx("Project contact", "ಯೋಜನೆಯ ಸಂಪರ್ಕ") + ": [+91 89712 70160](tel:+918971270160)")
 
 
 def page_advisor():
