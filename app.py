@@ -273,16 +273,21 @@ def market_rates():
 def predict():
     if not current_user():
         return jsonify(error="Please sign in."), 401
+    crop_key = request.form.get("crop", "")
+    if crop_key not in CROP_NAMES and crop_key != "auto":
+        return jsonify(error="Choose one of the supported crops: rice, maize, tomato, arecanut, or ragi."), 400
     file = request.files.get("photo")
     if file is None:
         return jsonify(error="No photo uploaded."), 400
     raw = file.read()
     try:
         Image.open(io.BytesIO(raw)).verify()  # rejects files that are not real images
-        img = Image.open(io.BytesIO(raw)).convert("RGB").resize((IMG, IMG))
+        image = Image.open(io.BytesIO(raw)).convert("RGB")
     except Exception:
         return jsonify(error="That file is not a valid image."), 400
 
+    # The disease model's class scores identify the crop automatically.
+    img = image.resize((IMG, IMG))
     x = np.expand_dims(np.asarray(img, dtype=np.float32), 0)
     try:
         # Calling the model directly avoids the tf.data adapter overhead of
@@ -293,11 +298,34 @@ def predict():
         return jsonify(error="The server could not analyze this photo. Please try again later."), 500
     if probs.ndim != 1 or len(probs) != len(labels) or not np.all(np.isfinite(probs)):
         return jsonify(error="The model output does not match the configured disease labels."), 500
-    # Softmax-like outputs are expected from this classifier. Do not silently alter its training pipeline.
-    top = probs.argsort()[::-1][:3]
-    return jsonify(results=[
-        {"label": labels[i], "confidence": round(float(probs[i]), 3)} for i in top
-    ])
+    # Identify a supported crop by aggregating the model's class probabilities
+    # by crop prefix, then only return disease classes for that crop.
+    crop_scores = {
+        key: float(sum(probs[i] for i, label in enumerate(labels) if label.startswith(key + "_")))
+        for key in CROP_NAMES
+    }
+    detected_crop = max(crop_scores, key=crop_scores.get)
+    crop_confidence = crop_scores[detected_crop]
+    if crop_confidence < 0.35:
+        return jsonify(
+            error="The supported crop could not be identified clearly. Try a close, well-lit photo of rice, maize, tomato, arecanut, or ragi.",
+            stage="crop_identification",
+        ), 422
+    if crop_key != "auto" and detected_crop != crop_key:
+        return jsonify(
+            error=f"The photo looks more like {CROP_NAMES[detected_crop]} than {CROP_NAMES[crop_key]}. Check the crop selection and try again.",
+            stage="crop_validation",
+            detected_crop=detected_crop,
+            crop_confidence=round(crop_confidence, 3),
+        ), 409
+    crop_indices = [i for i, label in enumerate(labels) if label.startswith(detected_crop + "_")]
+    top = sorted(crop_indices, key=lambda i: probs[i], reverse=True)[:3]
+    if not top:
+        return jsonify(error="No disease labels are configured for this crop."), 500
+    return jsonify(
+        crop_identification={"crop": detected_crop, "confidence": round(crop_confidence, 3)},
+        results=[{"label": labels[i], "confidence": round(float(probs[i]), 3)} for i in top],
+    )
 
 @app.route("/api/explain", methods=["POST"])
 def explain_scan():

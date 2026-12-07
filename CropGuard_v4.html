@@ -43,6 +43,10 @@ h2{font-size:1.05rem;margin:0 0 14px;letter-spacing:.1px}
 .note{font-size:.82rem;color:var(--muted);margin:10px 0 0}
 .error{background:#fdecec;color:var(--red);border-radius:12px;padding:12px;font-size:.92rem;margin-top:12px}
 .ai-explanation{background:#eaf5eb;border-radius:12px;padding:14px;margin-top:12px;line-height:1.55;white-space:pre-wrap}
+.bilingual{width:100%;background:#fff;border:1px solid rgba(255,255,255,.25);border-radius:14px;color:var(--ink);padding:12px 14px;margin-top:12px}
+.bilingual summary{font-weight:750;color:var(--g7);cursor:pointer}
+.bilingual h4{margin:14px 0 5px;color:var(--g7);font-size:.95rem}
+.bilingual p{margin:5px 0;font-size:.88rem;line-height:1.5}
 
 /* Viewfinder with animated scan line */
 .viewfinder{position:relative;aspect-ratio:4/3;border-radius:var(--r);background:linear-gradient(160deg,#16301c,#2b5a36);overflow:hidden;display:grid;place-items:center;cursor:pointer}
@@ -150,7 +154,7 @@ body.desk .hero-big{font-size:1.5rem;font-weight:800;margin:0 0 6px}
   <section class="screen on" id="tab-home">
     <div class="card" style="background:linear-gradient(135deg,var(--g6),var(--g5));color:#fff;box-shadow:0 12px 26px rgba(46,125,50,.3)">
       <div class="hero-big" style="font-size:1.25rem;margin:0 0 6px">Check your crop in seconds</div>
-      <p style="margin:0 0 14px;opacity:.92">Take a photo of a leaf or stem for an AI diagnosis, with treatment steps and market context.</p>
+      <p style="margin:0 0 14px;opacity:.92">Take a photo of a leaf or stem for an AI screening, with safe next steps and market context.</p>
       <button class="btn ghost" style="width:auto;padding:10px 18px" onclick="go('scan')">Start a scan →</button>
     </div>
     <div class="card" style="margin-top:16px">
@@ -269,8 +273,40 @@ const VIEW_KEY = "cropguard_view";
 
 const $ = id => document.getElementById(id);
 const pretty = s => s.replace(/_/g, " ");
+const DISEASE_KN = {
+arecanut_healthy_foot:"ಅಡಿಕೆ ಆರೋಗ್ಯಕರ ಬುಡ",arecanut_healthy_leaf:"ಅಡಿಕೆ ಆರೋಗ್ಯಕರ ಎಲೆ",arecanut_koleroga:"ಅಡಿಕೆ ಕೊಳೆರೋಗ",arecanut_stem_damage:"ಅಡಿಕೆ ಕಾಂಡದ ಹಾನಿ",arecanut_yellow_leaf:"ಅಡಿಕೆ ಹಳದಿ ಎಲೆ ರೋಗ",
+maize_common_rust:"ಮೆಕ್ಕೆಜೋಳ ತುಕ್ಕು ರೋಗ",maize_gray_leaf_spot:"ಮೆಕ್ಕೆಜೋಳ ಬೂದು ಎಲೆ ಚುಕ್ಕೆ",maize_healthy:"ಮೆಕ್ಕೆಜೋಳ ಆರೋಗ್ಯಕರ",maize_northern_leaf_blight:"ಮೆಕ್ಕೆಜೋಳ ಉತ್ತರದ ಎಲೆ ಅಂಗಮಾರಿ",
+ragi_downy_mildew:"ರಾಗಿ ಡೌನಿ ಮಿಲ್ಡ್ಯೂ",ragi_healthy:"ರಾಗಿ ಆರೋಗ್ಯಕರ",ragi_mottle:"ರಾಗಿ ಎಲೆ ಬಣ್ಣ ಮಚ್ಚೆ",ragi_smut:"ರಾಗಿ ಕಾಡಿಗೆ ರೋಗ",ragi_wilt:"ರಾಗಿ ಬಾಡುವಿಕೆ",
+rice_bacterial_leaf_blight:"ಭತ್ತದ ಬ್ಯಾಕ್ಟೀರಿಯಾ ಎಲೆ ಅಂಗಮಾರಿ",rice_brown_spot:"ಭತ್ತದ ಕಂದು ಚುಕ್ಕೆ ರೋಗ",rice_healthy:"ಭತ್ತ ಆರೋಗ್ಯಕರ",rice_leaf_blast:"ಭತ್ತದ ಎಲೆ ಬ್ಲಾಸ್ಟ್ ರೋಗ",rice_leaf_scald:"ಭತ್ತದ ಎಲೆ ಸುಡುವಿಕೆ",rice_sheath_blight:"ಭತ್ತದ ಕವಚ ಅಂಗಮಾರಿ",
+tomato_bacterial_spot:"ಟೊಮೇಟೊ ಬ್ಯಾಕ್ಟೀರಿಯಾ ಚುಕ್ಕೆ",tomato_early_blight:"ಟೊಮೇಟೊ ಆರಂಭಿಕ ಅಂಗಮಾರಿ",tomato_healthy:"ಟೊಮೇಟೊ ಆರೋಗ್ಯಕರ",tomato_late_blight:"ಟೊಮೇಟೊ ತಡ ಅಂಗಮಾರಿ",tomato_leaf_curl_virus:"ಟೊಮೇಟೊ ಎಲೆ ಮುದುಡುವ ವೈರಸ್",tomato_leaf_mold:"ಟೊಮೇಟೊ ಎಲೆ ಬೂಷ್ಟು",tomato_mosaic_virus:"ಟೊಮೇಟೊ ಮೊಸಾಯಿಕ್ ವೈರಸ್",tomato_septoria_leaf_spot:"ಟೊಮೇಟೊ ಸೆಪ್ಟೋರಿಯಾ ಎಲೆ ಚುಕ್ಕೆ",tomato_spider_mites:"ಟೊಮೇಟೊ ಜೇಡ ಹುಳಗಳು",tomato_target_spot:"ಟೊಮೇಟೊ ಗುರಿ ಚುಕ್ಕೆ ರೋಗ"
+};
+const DISEASE_COPY = {
+healthy:["The model found no clear pattern from its disease classes. A healthy result does not rule out every crop problem.","ಮಾದರಿಯ ರೋಗ ವರ್ಗಗಳಲ್ಲಿ ಸ್ಪಷ್ಟ ಲಕ್ಷಣ ಕಂಡುಬಂದಿಲ್ಲ. ಆದರೂ ಬೇರೆ ಸಮಸ್ಯೆಗಳಿಲ್ಲವೆಂದು ಖಚಿತವಾಗುವುದಿಲ್ಲ."],
+spot:["Leaf spots may be brown, gray, or dark and can have several causes. Compare both sides of several leaves and watch whether marks spread.","ಎಲೆ ಮಚ್ಚೆಗಳು ಕಂದು, ಬೂದು ಅಥವಾ ಕಪ್ಪಾಗಿರಬಹುದು; ಹಲವು ಕಾರಣಗಳಿರಬಹುದು. ಹಲವಾರು ಎಲೆಗಳ ಎರಡೂ ಬದಿಗಳನ್ನು ನೋಡಿ, ಮಚ್ಚೆಗಳು ಹರಡುತ್ತಿವೆಯೇ ಗಮನಿಸಿ."],
+blight:["Blight-like signs can include expanding dead areas, streaks, or yellowing. The photo alone cannot confirm the cause.","ಅಂಗಮಾರಿ ಲಕ್ಷಣಗಳಲ್ಲಿ ಒಣ ಭಾಗಗಳು ವಿಸ್ತರಿಸುವುದು, ಗೆರೆಗಳು ಅಥವಾ ಹಳದಿ ಬಣ್ಣ ಕಾಣಿಸಬಹುದು. ಚಿತ್ರದಿಂದ ಮಾತ್ರ ಕಾರಣ ದೃಢವಾಗುವುದಿಲ್ಲ."],
+bacterial:["Bacterial leaf problems may show wet-looking streaks or spots that turn yellow or brown. Other stresses can look similar.","ಬ್ಯಾಕ್ಟೀರಿಯಾ ಎಲೆ ಸಮಸ್ಯೆಗಳಲ್ಲಿ ಒದ್ದೆಯಾದಂತೆ ಗೆರೆಗಳು ಅಥವಾ ಮಚ್ಚೆಗಳು ಹಳದಿ ಅಥವಾ ಕಂದು ಬಣ್ಣವಾಗಬಹುದು. ಇತರ ಒತ್ತಡಗಳೂ ಹೋಲಬಹುದು."],
+virus:["Virus-like signs can include mottled color, curled leaves, or uneven growth. Nutrient, water, and pest stress may look similar.","ವೈರಸ್‌ನಂತಹ ಲಕ್ಷಣಗಳಲ್ಲಿ ಮಿಶ್ರ ಬಣ್ಣ, ಮುದುಡಿದ ಎಲೆ ಅಥವಾ ಅಸಮಾನ ಬೆಳವಣಿಗೆ ಇರಬಹುದು. ಪೋಷಕಾಂಶ, ನೀರು ಅಥವಾ ಕೀಟದ ಒತ್ತಡವೂ ಹೋಲಬಹುದು."],
+rust:["Rust-like symptoms may look like orange or brown raised spots. Check both leaf surfaces and compare several plants.","ತುಕ್ಕು ರೋಗದ ಲಕ್ಷಣಗಳು ಕಿತ್ತಳೆ ಅಥವಾ ಕಂದು ಉಬ್ಬಿದ ಮಚ್ಚೆಗಳಂತೆ ಕಾಣಬಹುದು. ಎಲೆಗಳ ಎರಡೂ ಬದಿಗಳನ್ನು ಮತ್ತು ಹಲವು ಸಸ್ಯಗಳನ್ನು ಹೋಲಿಸಿ."],
+mites:["Mite damage can appear as fine pale speckles or delicate webbing under leaves. Dust and other pests may look similar.","ಹುಳಗಳ ಹಾನಿ ಸಣ್ಣ ಬಿಳುಪು ಚುಕ್ಕೆಗಳು ಅಥವಾ ಎಲೆ ಕೆಳಗಿನ ಸೂಕ್ಷ್ಮ ಜಾಲದಂತೆ ಕಾಣಬಹುದು. ಧೂಳು ಅಥವಾ ಇತರ ಕೀಟಗಳೂ ಹೋಲಬಹುದು."],
+koleroga:["Koleroga is associated with arecanut fruit rot. Look for dark, wet-looking patches on nuts or premature nut drop.","ಕೊಳೆರೋಗವು ಅಡಿಕೆ ಕಾಯಿ ಕೊಳೆಯೊಂದಿಗೆ ಸಂಬಂಧಿಸಿದೆ. ಕಾಯಿಗಳ ಮೇಲೆ ಕಪ್ಪು, ಒದ್ದೆಯಾದ ಮಚ್ಚೆಗಳು ಅಥವಾ ಅಕಾಲಿಕ ಕಾಯಿ ಉದುರುವುದನ್ನು ಗಮನಿಸಿ."],
+yellow:["Yellowing can have disease, water, or nutrient causes. Note which leaves change and compare nearby palms.","ಹಳದಿ ಬಣ್ಣಕ್ಕೆ ರೋಗ, ನೀರು ಅಥವಾ ಪೋಷಕಾಂಶದ ಕಾರಣಗಳಿರಬಹುದು. ಯಾವ ಎಲೆ ಬದಲಾಗುತ್ತಿದೆ ದಾಖಲಿಸಿ, ಹತ್ತಿರದ ಅಡಿಕೆ ಮರಗಳನ್ನು ಹೋಲಿಸಿ."],
+stem:["Stem damage can come from disease, insects, or physical injury. Photograph the full stem and the affected area.","ಕಾಂಡದ ಹಾನಿಗೆ ರೋಗ, ಕೀಟ ಅಥವಾ ಗಾಯ ಕಾರಣವಾಗಿರಬಹುದು. ಪೂರ್ಣ ಕಾಂಡ ಮತ್ತು ಹಾನಿಗೊಂಡ ಭಾಗದ ಚಿತ್ರ ತೆಗೆದುಕೊಳ್ಳಿ."],
+mottle:["Mottling means irregular light and dark leaf areas. Disease, pests, or growing conditions can cause it.","ಮಚ್ಚೆ ಬಣ್ಣ ಎಂದರೆ ಎಲೆಯ ಮೇಲೆ ಅಸಮವಾದ ತಿಳಿ ಮತ್ತು ಗಾಢ ಭಾಗಗಳು ಕಾಣಿಸುವುದು. ರೋಗ, ಕೀಟ ಅಥವಾ ಬೆಳೆಯುವ ಪರಿಸ್ಥಿತಿಗಳು ಕಾರಣವಾಗಬಹುದು."],
+smut:["Smut-like signs may include dark, powdery growth on seed heads. Check a close photo and compare with healthy heads.","ಕಾಡಿಗೆ ರೋಗದಂತಹ ಲಕ್ಷಣಗಳಲ್ಲಿ ತೆನೆ ಮೇಲೆ ಕಪ್ಪು ಪುಡಿಯಂತಹ ಬೆಳವಣಿಗೆ ಇರಬಹುದು. ಹತ್ತಿರದ ಚಿತ್ರ ತೆಗೆದು ಆರೋಗ್ಯಕರ ತೆನೆಗಳೊಂದಿಗೆ ಹೋಲಿಸಿ."],
+mildew:["Downy-mildew-like signs may include pale patches above leaves and gray growth below, especially in damp conditions.","ಡೌನಿ ಮಿಲ್ಡ್ಯೂ ಲಕ್ಷಣಗಳಲ್ಲಿ ಎಲೆಯ ಮೇಲೆ ತಿಳಿ ಮಚ್ಚೆಗಳು ಮತ್ತು ಕೆಳಗೆ ಬೂದು ಬೆಳವಣಿಗೆ ಇರಬಹುದು, ವಿಶೇಷವಾಗಿ ತೇವದಲ್ಲಿ."],
+wilt:["Wilting means leaves or stems droop. Dry soil, waterlogging, root damage, and disease can all cause it.","ಬಾಡುವಿಕೆ ಎಂದರೆ ಎಲೆ ಅಥವಾ ಕಾಂಡ ಕುಗ್ಗಿ ಬಾಗುವುದು. ಒಣ ಮಣ್ಣು, ನೀರು ನಿಲ್ಲುವುದು, ಬೇರು ಹಾನಿ ಅಥವಾ ರೋಗ ಕಾರಣವಾಗಬಹುದು."],
+mold:["Leaf-mold-like signs may include pale areas above leaves and fuzzy growth below when foliage stays humid.","ಎಲೆ ಬೂಷ್ಟಿನ ಲಕ್ಷಣಗಳಲ್ಲಿ ಮೇಲ್ಭಾಗದಲ್ಲಿ ತಿಳಿ ಭಾಗಗಳು ಮತ್ತು ಕೆಳಗೆ ಮೃದುವಾದ ಬೂಷ್ಟು ಇರಬಹುದು; ತೇವ ಹೆಚ್ಚಾದಾಗ ಕಾಣಿಸಬಹುದು."],
+scald:["Leaf-scald-like signs may form pale or brown bands along the leaf edge or tip. Several growing stresses can look similar.","ಎಲೆ ಸುಡುವಿಕೆಯಂತಹ ಲಕ್ಷಣಗಳು ಎಲೆ ಅಂಚು ಅಥವಾ ತುದಿಯಲ್ಲಿ ತಿಳಿ ಅಥವಾ ಕಂದು ಪಟ್ಟಿಗಳಂತೆ ಕಾಣಿಸಬಹುದು. ಹಲವು ಬೆಳವಣಿಗೆ ಒತ್ತಡಗಳೂ ಹೋಲಬಹುದು."],
+};
+function diseaseInfoFor(label){
+  let kind="spot";
+  if(label.includes("healthy"))kind="healthy";else if(label.includes("koleroga"))kind="koleroga";else if(label.includes("yellow_leaf"))kind="yellow";else if(label.includes("stem_damage"))kind="stem";else if(label.includes("spider_mites"))kind="mites";else if(label.includes("virus"))kind="virus";else if(label.includes("bacterial"))kind="bacterial";else if(label.includes("rust"))kind="rust";else if(label.includes("blight"))kind="blight";else if(label.includes("mottle"))kind="mottle";else if(label.includes("smut"))kind="smut";else if(label.includes("downy_mildew"))kind="mildew";else if(label.includes("wilt"))kind="wilt";else if(label.includes("leaf_mold"))kind="mold";else if(label.includes("scald"))kind="scald";
+  const copy=DISEASE_COPY[kind]||DISEASE_COPY.spot;
+  const title=DISEASE_KN[label]||"ಸಸ್ಯದ ರೋಗ ಲಕ್ಷಣ";
+  return `<details class="bilingual" open><summary>Disease information · ರೋಗದ ಮಾಹಿತಿ</summary><h4>English · ${pretty(label)}</h4><p><b>Possible signs:</b> ${copy[0]}</p><p><b>Check and next step:</b> Photograph the whole plant and affected leaves, note when the symptoms began, and ask a local agriculture officer to confirm before treatment.</p><h4>ಕನ್ನಡ · ${title}</h4><p><b>ಸಂಭವನೀಯ ಲಕ್ಷಣಗಳು:</b> ${copy[1]}</p><p><b>ಪರಿಶೀಲನೆ ಮತ್ತು ಮುಂದಿನ ಕ್ರಮ:</b> ಪೂರ್ಣ ಸಸ್ಯ ಮತ್ತು ಹಾನಿಗೊಂಡ ಎಲೆಗಳ ಚಿತ್ರ ತೆಗೆದು ಲಕ್ಷಣ ಆರಂಭವಾದ ದಿನ ದಾಖಲಿಸಿ. ಚಿಕಿತ್ಸೆಗೂ ಮೊದಲು ಸ್ಥಳೀಯ ಕೃಷಿ ಅಧಿಕಾರಿಯಿಂದ ದೃಢಪಡಿಸಿಕೊಳ್ಳಿ.</p><p class="note">AI screening only. Confirm with a local agriculture expert before treatment. / ಇದು AI ಪ್ರಾಥಮಿಕ ಪರಿಶೀಲನೆ ಮಾತ್ರ. ಚಿಕಿತ್ಸೆಗೂ ಮೊದಲು ಸ್ಥಳೀಯ ಕೃಷಿ ತಜ್ಞರಿಂದ ದೃಢಪಡಿಸಿಕೊಳ್ಳಿ.</p></details>`;
+}
 const fmt = n => "₹ " + Number(n).toLocaleString("en-IN");
-let cropKey = "rice", file = null;
+let cropKey = "auto", file = null;
 let marketRates = null, canUpdateMarket = false;
 
 $("greet").textContent = (h => h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening")(new Date().getHours());
@@ -305,7 +341,8 @@ function go(tab) {
 
 /* ----- Crops ----- */
 function renderCropChips() {
-  $("cropChips").innerHTML = Object.entries(CROPS).map(([k, c]) =>
+  const autoChip = `<button class="chip" data-k="auto" aria-pressed="${cropKey === "auto"}">🤖 Auto-detect</button>`;
+  $("cropChips").innerHTML = autoChip + Object.entries(CROPS).map(([k, c]) =>
     `<button class="chip" data-k="${k}" aria-pressed="${k === cropKey}">${c.icon} ${c.name}</button>`).join("");
   document.querySelectorAll("#cropChips .chip").forEach(b => b.onclick = () => {
     cropKey = b.dataset.k; renderCropChips(); $("scanOut").innerHTML = "";
@@ -426,9 +463,10 @@ function adviceFor(label) {
 
 function showResult(data, crop) {
   const top = data.results[0];
+  const detectedCrop = data.crop_identification?.crop || crop;
   const pct = Math.round(top.confidence * 100);
   const list = savedRecent();
-  list.unshift({ crop, label: top.label, pct, date: new Date().toLocaleDateString("en-IN") });
+  list.unshift({ crop: detectedCrop, label: top.label, pct, date: new Date().toLocaleDateString("en-IN") });
   localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 10)));
   renderRecent();
 
@@ -436,10 +474,10 @@ function showResult(data, crop) {
     $("scanOut").innerHTML = `
       <div class="result warn">
         ${gauge(pct, true)}
-        <div class="txt"><div class="k">Not confident</div>
+        <div class="txt"><div class="k">Detected crop · ${CROPS[detectedCrop].name} (${Math.round((data.crop_identification?.confidence || 0) * 100)}%)</div>
           <h3>Can't diagnose this photo</h3>
           <div class="others">Best guess: ${pretty(top.label)}</div>
-          <p class="note" style="color:#fff4d6">The photo is unclear, or it may not show a crop leaf or stem. Try a closer photo in good light.</p>
+          <p class="note" style="color:#fff4d6">The crop or condition could not be identified confidently. Try a close, clear photo of one supported crop leaf in good light.</p>
         </div>
       </div>
       <div class="row"><button class="btn ghost" onclick="again()">Try another photo</button></div>`;
@@ -450,10 +488,10 @@ function showResult(data, crop) {
     <div class="result">
       ${gauge(pct, false)}
       <div class="txt">
-        <div class="k">Possible condition · ${CROPS[crop].name}</div>
+        <div class="k">Detected crop · ${CROPS[detectedCrop].name} (${Math.round((data.crop_identification?.confidence || 0) * 100)}%)</div>
         <h3>${pretty(top.label)}</h3>
-        <p class="note">This is an AI screening result, not a confirmed diagnosis. Check the plant and ask a local agriculture officer before treating it.</p>
-        <ul>${adviceFor(top.label).map(a => `<li>${a}</li>`).join("")}</ul>
+        <p class="note">This is an AI screening result, not a confirmed diagnosis.</p>
+        ${diseaseInfoFor(top.label)}
       </div>
       <div class="others">Other possibilities: ${others}</div>
     </div>
@@ -475,7 +513,7 @@ function showResult(data, crop) {
         body: (() => {
           const form = new FormData();
           form.append("photo", file);
-          form.append("crop", crop);
+          form.append("crop", detectedCrop);
           form.append("label", top.label);
           form.append("confidence", String(top.confidence));
           form.append("language", document.documentElement.lang === "kn" ? "kn" : "en");
@@ -494,7 +532,7 @@ function showResult(data, crop) {
     }
   };
   $("shareBtn").onclick = () => {
-    const text = `AgriAI: ${pretty(top.label)} (${pct}% confidence) on ${CROPS[crop].name}`;
+    const text = `AgriAI: ${pretty(top.label)} (${pct}% confidence) on ${CROPS[detectedCrop].name}`;
     if (navigator.share) navigator.share({ title: "AgriAI result", text }).catch(() => {});
     else if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => alert("Result copied to clipboard"));
   };
@@ -510,6 +548,7 @@ $("analyze").addEventListener("click", async () => {
   if (!file) return;
   const fd = new FormData();
   fd.append("photo", file);
+  fd.append("crop", cropKey);
   $("vf").classList.add("busy");
   $("analyze").disabled = true;
   try {

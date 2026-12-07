@@ -2,13 +2,15 @@
 
 ## Contents
 - `app.py`: Flask backend, SQLite registration/login, protected dashboard, `/predict` endpoint and optional AI scan explanations.
-- `login.html`: sign-in and registration page.
+- `streamlit_app.py`: Streamlit version with a responsive, Figma-inspired AgriAI landing page and sign-in, crop scanning, crop information, market rates, calculators, learning/support, and settings pages. Settings includes the app language and profile name. It reuses the existing model and image checks from `app.py`.
+- `static/images/`: locally hosted, optimized Figma photo assets used by the Streamlit design.
+- `login.html`: sign-in and registration page for the existing Flask deployment.
 - `CropGuard_v4.html`: upgraded AgriAI dashboard (five crops, scan flow, calculators, library, alerts, location and support panels).
 - `cropguard_full.keras`: supplied trained Keras model.
 - `cropguard_labels.json`: 30 class labels in the supplied model order.
 
 ## Run locally (macOS)
-1. Install Python 3.10 or 3.11 (TensorFlow compatibility varies by platform).
+1. Use Python 3.11 on Intel Macs. On Apple Silicon, Python 3.13 is supported by current TensorFlow wheels.
 2. Open this folder in VS Code.
 3. In Terminal run:
    ```bash
@@ -20,11 +22,30 @@
    ```
 4. Open http://127.0.0.1:5001/login
 
+## Run the Streamlit version locally
+
+Use the same virtual environment and dependencies, then run:
+
+```bash
+streamlit run streamlit_app.py
+```
+
+Create an account from the sign-in screen on first use. For local Gemini scan explanations, create `.streamlit/secrets.toml` with `GEMINI_API_KEY = "your key"`; this file is ignored by Git. A key in Render's environment is not available to a local Streamlit process. Set `ADMIN_EMAIL` to the account that is allowed to edit shared market rates.
+
+## Deploy the Streamlit version
+
+1. Push the project to GitHub.
+2. In Streamlit Community Cloud, create an app and select this repository, the `main` branch, and `streamlit_app.py` as the entry file.
+3. In advanced settings, keep Python 3.12 and add `ADMIN_EMAIL` under Secrets. Add `GEMINI_API_KEY` there too if you want scan explanations. Never put API keys in GitHub.
+4. Keep the Render deployment running until the Streamlit version has been checked.
+
+The Streamlit app uses the same local SQLite schema, but its database file is separate from Render's database. Community Cloud does not guarantee local file persistence, so account and market-rate data can be lost after a restart or rebuild. Use a persistent external database before relying on these records long term. Existing Render accounts are not copied automatically.
+
 If TensorFlow installation fails on Apple Silicon, use a supported TensorFlow build for your Python/macOS version (often `tensorflow` rather than `tensorflow-cpu`) and update requirements accordingly.
 
-## Deploy on Render with persistent accounts
+## Existing Flask deployment on Render
 
-The app stores accounts in SQLite. Render's default service filesystem is temporary, so the database can be lost when the service restarts, spins down, or redeploys. For a Render web service that supports persistent disks:
+The Flask app stores accounts in SQLite. Render's default service filesystem is temporary, so the database can be lost when the service restarts, spins down, or redeploys. For a Render web service that supports persistent disks:
 
 1. In the Render service dashboard, add a persistent disk mounted at `/var/data`.
 2. Add these environment variables to the web service:
@@ -37,7 +58,11 @@ The app stores accounts in SQLite. Render's default service filesystem is tempor
 
 Only files written under the disk's mount path persist. Free web services cannot attach persistent disks. Render Postgres is an alternative for relational data, but its free databases expire after 30 days; choose a paid database for long-term account storage. See [Render's storage guide](https://render.com/docs/disks) and [free plan limits](https://render.com/docs/free).
 
-The app uses the existing disease model for predictions. When `GEMINI_API_KEY` is set, the **Explain this scan** button sends the crop name, predicted label, confidence, and a resized JPEG of the crop photo to Gemini for an image-based explanation. The photo is resized to at most 768 pixels before it is sent. The request uses low thinking and a short response to reduce latency; actual response time depends on the Gemini service and network. The optional model name can be changed with `GEMINI_MODEL` (defaults to `gemini-3.8-flash`).
+Crop identification is automatic: the disease model's class probabilities are grouped by crop to select rice, maize, tomato, arecanut, or ragi. The app no longer uses a separate plant-photo rejection model. Clear photos of a single supported crop leaf or stem produce the most useful screening results; unrelated images may still receive a model guess.
+
+Disease results include local English and Kannada descriptions, possible signs, and safe checks. They are general screening guidance, not a confirmed diagnosis or treatment prescription. Ask a local agriculture officer to confirm before treatment.
+
+When `GEMINI_API_KEY` is set, the **Explain this scan** button sends the crop name, predicted label, confidence, and a resized JPEG of the crop photo to Gemini for an image-based explanation. The photo is resized to at most 768 pixels before it is sent. The request uses low thinking and a short response to reduce latency; actual response time depends on the Gemini service and network. The optional model name can be changed with `GEMINI_MODEL` (defaults to `gemini-3.8-flash`).
 
 ## Important notes
 - Keep `app.py`, `CropGuard_v4.html`, `login.html`, `cropguard_full.keras`, and `cropguard_labels.json` in the same folder.
