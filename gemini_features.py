@@ -181,21 +181,7 @@ def triage_crop_photo(
     }
 
 
-def diagnose_crop_photo(
-    api_key: str,
-    photo_bytes: bytes,
-    *,
-    crop_name: str,
-    scan_label: str,
-    scan_confidence: float,
-    notes: str = "",
-    triage: dict[str, Any] | None = None,
-    model_name: str | None = None,
-) -> CropDiagnosisReport:
-    """Generate a structured English + Kannada crop screening report."""
-    jpeg_bytes = prepare_jpeg_bytes(photo_bytes)
-    image_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
-
+def _format_triage_and_notes(triage: dict[str, Any] | None, notes: str) -> str:
     triage_context = ""
     if triage:
         triage_context = (
@@ -206,17 +192,17 @@ def diagnose_crop_photo(
             f"severity={triage.get('severity_score', 0):.2f}/3 ({triage.get('severity_label')}). "
         )
     notes_context = f"Farmer notes: {notes.strip()}. " if notes.strip() else ""
+    return f"{triage_context}{notes_context}"
 
-    prompt = (
-        "You are AgriAI, a careful agricultural education assistant for growers in Karnataka and India. "
-        "Inspect the attached crop photo alongside the local screening model output. "
-        f"Crop: {crop_name}. Screening model label: {scan_label} (confidence {round(scan_confidence * 100)}%). "
-        f"{triage_context}{notes_context}"
-        "Treat this strictly as preliminary screening, not a confirmed diagnosis. "
-        "Do not prescribe specific chemical pesticides, fungicides, or chemical doses, and do not invent unobserved weather or soil facts. "
-        "Return clear, practical guidance in both English and natural Kannada (ಕನ್ನಡ)."
-    )
 
+def _run_structured_diagnosis(
+    api_key: str,
+    photo_bytes: bytes,
+    prompt: str,
+    model_name: str | None = None,
+) -> CropDiagnosisReport:
+    jpeg_bytes = prepare_jpeg_bytes(photo_bytes)
+    image_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
     client = make_client(api_key)
     response = client.interactions.create(
         model=resolve_model(model_name),
@@ -235,6 +221,54 @@ def diagnose_crop_photo(
     if not raw_json:
         raise ValueError("Empty structured diagnosis response from Gemini.")
     return CropDiagnosisReport.model_validate_json(raw_json)
+
+
+def diagnose_crop_photo(
+    api_key: str,
+    photo_bytes: bytes,
+    *,
+    crop_name: str,
+    scan_label: str,
+    scan_confidence: float,
+    notes: str = "",
+    triage: dict[str, Any] | None = None,
+    model_name: str | None = None,
+) -> CropDiagnosisReport:
+    """Generate a structured English + Kannada crop screening report."""
+    context = _format_triage_and_notes(triage, notes)
+    prompt = (
+        "You are AgriAI, a careful agricultural education assistant for growers in Karnataka and India. "
+        "Inspect the attached crop photo alongside the local screening model output. "
+        f"Crop: {crop_name}. Screening model label: {scan_label} (confidence {round(scan_confidence * 100)}%). "
+        f"{context}"
+        "Treat this strictly as preliminary screening, not a confirmed diagnosis. "
+        "Do not prescribe specific chemical pesticides, fungicides, or chemical doses, and do not invent unobserved weather or soil facts. "
+        "Return clear, practical guidance in both English and natural Kannada (ಕನ್ನಡ)."
+    )
+    return _run_structured_diagnosis(api_key, photo_bytes, prompt, model_name=model_name)
+
+
+def diagnose_general_crop(
+    api_key: str,
+    photo_bytes: bytes,
+    *,
+    notes: str = "",
+    triage: dict[str, Any] | None = None,
+    model_name: str | None = None,
+) -> CropDiagnosisReport:
+    """Screen crops outside the 5-crop local Keras model using Gemini multimodal vision."""
+    context = _format_triage_and_notes(triage, notes)
+    prompt = (
+        "You are AgriAI, a careful agricultural education assistant for growers in Karnataka and India. "
+        "The local 5-crop classifier could not confidently match this photo to Rice, Maize, Tomato, Arecanut, or Ragi. "
+        "Identify the visible crop or plant part if recognizable, describe any visible leaf/stem/fruit symptoms, "
+        f"and provide cautious screening guidance. {context}"
+        "Set consistent_with_scan=true if the image clearly shows a crop plant you can screen, or false if unclear. "
+        "Treat this strictly as preliminary screening, not a confirmed diagnosis. "
+        "Do not prescribe specific chemical pesticides, fungicides, or chemical doses. "
+        "Return clear, practical guidance in both English and natural Kannada (ಕನ್ನಡ)."
+    )
+    return _run_structured_diagnosis(api_key, photo_bytes, prompt, model_name=model_name)
 
 
 def transcribe_field_audio(

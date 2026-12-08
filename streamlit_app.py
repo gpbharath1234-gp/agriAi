@@ -5,20 +5,16 @@ This app reuses its model, image checks, labels, and SQLite schema while
 providing Streamlit pages for sign-in, scans, rates, crop guides, and tools.
 """
 
-import base64
 import io
-import json
 import os
 import re
-import sqlite3
 import time
 from datetime import date
 
-import numpy as np
 import streamlit as st
 from PIL import Image
-from werkzeug.security import check_password_hash, generate_password_hash
 
+import core
 import gemini_features
 
 
@@ -35,22 +31,20 @@ def setting(name, default=""):
     return os.environ.get(name, default)
 
 
-# Streamlit Community Cloud provides secrets through st.secrets. Set any
-# database path before loading the shared backend module.
-db_override = setting("CROPGUARD_DB")
-if db_override:
-    os.environ["CROPGUARD_DB"] = db_override
-# The Flask app is imported for its shared model and inference helpers only.
-os.environ["PRODUCTION"] = "0"
+# Propagate Streamlit secrets into environment variables before initializing core.
+for env_name in ("CROPGUARD_DB", "DATABASE_URL", "POSTGRES_URL"):
+    override = setting(env_name)
+    if override:
+        os.environ[env_name] = override
 
 
 @st.cache_resource
-def load_shared_backend():
-    import app as shared_backend
-    return shared_backend
+def init_shared_resources():
+    core.init_db()
+    return core.load_crop_model_and_labels()
 
 
-backend = load_shared_backend()
+_crop_model, MODEL_LABELS = init_shared_resources()
 
 
 CROPS = {
@@ -229,23 +223,28 @@ def render_citations(citations, queries=None):
 
 
 def get_user_by_id(user_id):
-    conn = backend.get_db()
-    try:
-        row = conn.execute("SELECT id, email, name FROM users WHERE id = ?", (user_id,)).fetchone()
-        return dict(row) if row else None
-    finally:
-        conn.close()
+    return core.get_user_by_id(user_id)
 
 
-def set_signed_in_user(row):
-    st.session_state.user = {"id": row["id"], "email": row["email"], "name": row["name"]}
-    st.session_state.recent_scans = []
+def set_signed_in_user(row, *, is_demo=False):
+    st.session_state.user = {
+        "id": row["id"],
+        "email": row["email"],
+        "name": row["name"],
+        "is_demo": is_demo,
+    }
+    st.session_state.recent_scans = [] if is_demo else core.list_user_scans(row["id"], limit=20)
     st.session_state.last_scan = None
+    st.session_state.scan_triage = None
+    st.session_state.scan_diagnosis = None
+    st.session_state.scan_audio_bytes = None
 
 
 def is_admin(user):
+    if not user or user.get("is_demo"):
+        return False
     admin_email = setting("ADMIN_EMAIL").strip().lower()
-    return bool(admin_email and user and user["email"].lower() == admin_email)
+    return bool(admin_email and user["email"].lower() == admin_email)
 
 
 def tx(english, kannada):
@@ -278,11 +277,18 @@ DISEASE_NAMES_KN = {
     "early blight": "ಆರಂಭಿಕ ಅಂಗಮಾರಿ", "late blight": "ತಡ ಅಂಗಮಾರಿ", "leaf curl virus": "ಎಲೆ ಮುದುಡುವ ವೈರಸ್",
     "leaf mold": "ಎಲೆ ಬೂಷ್ಟು", "mosaic virus": "ಮೋಸಾಯಿಕ್ ವೈರಸ್", "septoria leaf spot": "ಸೆಪ್ಟೋರಿಯಾ ಎಲೆ ಮಚ್ಚೆ",
     "spider mites": "ಜೇಡ ಹುಳ", "target spot": "ಗುರಿ ಆಕಾರದ ಎಲೆ ಮಚ್ಚೆ",
+    "gemini extended screening": "Gemini ವಿಸ್ತೃತ ಪರಿಶೀಲನೆ",
 }
 
 
 def crop_name(key):
+    if key == "other":
+        return tx("Other crop (Gemini vision)", "ಇತರ ಬೆಳೆ (Gemini ವಿಶ್ಲೇಷಣೆ)")
     return CROP_NAMES_KN.get(key, CROPS[key]["name"]) if st.session_state.get("language") == "ಕನ್ನಡ" else CROPS[key]["name"]
+
+
+def crop_icon(key):
+    return CROPS[key]["icon"] if key in CROPS else "🌱"
 
 
 def disease_name(label):
@@ -307,7 +313,7 @@ def scan_error_text(error):
         "The model output does not match the configured disease labels.": "ಮಾದರಿಯ ಫಲಿತಾಂಶವು ರೋಗದ ಲೇಬಲ್‌ಗಳಿಗೆ ಹೊಂದಿಕೆಯಾಗಿಲ್ಲ.",
         "No disease labels are configured for this crop.": "ಈ ಬೆಳೆಗೆ ರೋಗದ ಲೇಬಲ್‌ಗಳು ಲಭ್ಯವಿಲ್ಲ.",
     }
-    if error.startswith("The crop could not be identified clearly."):
+    if error.startswith(("The crop could not be identified clearly.", "The supported crop could not be identified clearly.")):
         return "ಬೆಳೆಯನ್ನು ಸ್ಪಷ್ಟವಾಗಿ ಗುರುತಿಸಲಾಗಲಿಲ್ಲ. ಭತ್ತ, ಮೆಕ್ಕೆಜೋಳ, ಟೊಮೇಟೊ, ಅಡಿಕೆ ಅಥವಾ ರಾಗಿ ಎಲೆಯ ಹತ್ತಿರದ ಸ್ಪಷ್ಟ ಚಿತ್ರವನ್ನು ಬಳಸಿ."
     if error.startswith("The photo looks more like "):
         return "ಚಿತ್ರದಲ್ಲಿರುವ ಬೆಳೆ ಮತ್ತು ನೀವು ಆಯ್ಕೆ ಮಾಡಿದ ಬೆಳೆ ಒಂದೇ ಆಗಿಲ್ಲ. ಸರಿಯಾದ ಬೆಳೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
@@ -358,15 +364,24 @@ def apply_design_system():
 
 
 def render_landing():
-    st.markdown("""
+    nav_col, lang_col = st.columns([4, 1.3])
+    with lang_col:
+        st.radio(
+            "Language",
+            ["English", "ಕನ್ನಡ"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="language",
+        )
+    st.markdown(f"""
     <nav class="terra-nav"><div class="terra-brand">AgriAI<span style="color:#8b9a58">.</span></div>
-    <div class="terra-nav-links"><a href="#our-story">Our story</a><a href="#our-approach">Our approach</a><a href="#supported-crops">What we grow</a><a href="#field-notes">Field notes</a></div>
-    <a class="terra-pill" href="#auth">Sign in · ಕನ್ನಡ</a></nav>
-    <section class="terra-hero"><div class="terra-hero-copy"><div class="terra-eyebrow">Smart agriculture · English + ಕನ್ನಡ</div>
-    <h1>Good food.<br>Better earth.</h1><p>Practical crop guidance for the people who grow our food. Check a crop photo, learn what to look for, and plan your next step.</p>
-    <a class="terra-cta" href="#auth">Explore AgriAI ↘</a></div></section>
-    <section class="terra-intro" id="our-story"><div class="terra-eyebrow" style="color:#75816d">Rooted in the field</div>
-    <h2>A healthier harvest starts with better information.</h2><p>AgriAI brings crop photo screening, growing guides, market-rate notes, and everyday farm tools together in one simple place. Built to support good decisions, one field at a time.</p></section>
+    <div class="terra-nav-links"><a href="#our-story">{tx('Our story', 'ನಮ್ಮ ಕಥೆ')}</a><a href="#our-approach">{tx('Our approach', 'ನಮ್ಮ ವಿಧಾನ')}</a><a href="#supported-crops">{tx('What we grow', 'ಬೆಂಬಲಿತ ಬೆಳೆಗಳು')}</a><a href="#field-notes">{tx('Field notes', 'ಕ್ಷೇತ್ರ ಟಿಪ್ಪಣಿ')}</a></div>
+    <a class="terra-pill" href="#auth">{tx('Sign in · ಕನ್ನಡ', 'ಸೈನ್ ಇನ್ · English')}</a></nav>
+    <section class="terra-hero"><div class="terra-hero-copy"><div class="terra-eyebrow">{tx('Smart agriculture · English + ಕನ್ನಡ', 'ಸ್ಮಾರ್ಟ್ ಕೃಷಿ · English + ಕನ್ನಡ')}</div>
+    <h1>{tx('Good food.<br>Better earth.', 'ಉತ್ತಮ ಆಹಾರ.<br>ಸಮೃದ್ಧ ಭೂಮಿ.')}</h1><p>{tx('Practical crop guidance for the people who grow our food. Check a crop photo, learn what to look for, and plan your next step.', 'ನಮ್ಮ ಆಹಾರವನ್ನು ಬೆಳೆಯುವ ರೈತರಿಗಾಗಿ ಪ್ರಾಯೋಗಿಕ ಬೆಳೆ ಮಾರ್ಗದರ್ಶನ. ಬೆಳೆಯ ಚಿತ್ರವನ್ನು ಪರಿಶೀಲಿಸಿ, ಲಕ್ಷಣಗಳನ್ನು ತಿಳಿಯಿರಿ ಮತ್ತು ಮುಂದಿನ ಕ್ರಮವನ್ನು ಯೋಜಿಸಿ.')}</p>
+    <a class="terra-cta" href="#auth">{tx('Explore AgriAI ↘', 'AgriAI ನೋಡಿ ↘')}</a></div></section>
+    <section class="terra-intro" id="our-story"><div class="terra-eyebrow" style="color:#75816d">{tx('Rooted in the field', 'ಕ್ಷೇತ್ರದ ಅನುಭವದಿಂದ')}</div>
+    <h2>{tx('A healthier harvest starts with better information.', 'ಆರೋಗ್ಯಕರ ಬೆಳೆಗೆ ಸರಿಯಾದ ಮಾಹಿತಿಯೇ ಮೊದಲ ಹೆಜ್ಜೆ.')}</h2><p>{tx('AgriAI brings crop photo screening, growing guides, market-rate notes, voice Q&A, and everyday farm tools together in one simple place.', 'AgriAI ಬೆಳೆ ಚಿತ್ರ ಪರಿಶೀಲನೆ, ಕೃಷಿ ಮಾರ್ಗದರ್ಶಿಗಳು, ಮಾರುಕಟ್ಟೆ ದರಗಳು, ಧ್ವನಿ ಸಲಹೆ ಮತ್ತು ಕೃಷಿ ಸಾಧನಗಳನ್ನು ಒಂದೇ ಸುಲಭ ಸ್ಥಳದಲ್ಲಿ ತರುತ್ತದೆ.')}</p></section>
     """, unsafe_allow_html=True)
     st.markdown('<div id="auth"></div>', unsafe_allow_html=True)
 
@@ -375,84 +390,83 @@ def show_auth():
     render_landing()
     left, center, right = st.columns([1, 1.25, 1])
     with center:
-        st.subheader("Your AgriAI field desk")
-        st.caption("Sign in or create your free project account.")
-        mode = st.radio("Choose an option", ["Sign in", "Create account"], horizontal=True, label_visibility="collapsed")
+        st.subheader(tx("Your AgriAI field desk", "ನಿಮ್ಮ AgriAI ಕೃಷಿ ಸಹಾಯಕ"))
+        st.caption(tx("Sign in, create a free account, or try the live demo.", "ಸೈನ್ ಇನ್ ಮಾಡಿ, ಉಚಿತ ಖಾತೆ ತೆರೆಯಿರಿ ಅಥವಾ ಲೈವ್ ಡೆಮೊ ಪ್ರಯತ್ನಿಸಿ."))
+        if st.button(tx("🌿 Try Live Demo (No Sign-Up)", "🌿 ಲೈವ್ ಡೆಮೊ ಪ್ರಯತ್ನಿಸಿ (ಖಾತೆ ಬೇಡ)"), key="demo_signin"):
+            set_signed_in_user(
+                {"id": 0, "email": "demo@agriai.local", "name": tx("Demo Grower", "ಪ್ರಾಯೋಗಿಕ ಕೃಷಿಕರು")},
+                is_demo=True,
+            )
+            st.rerun()
+        mode_labels = {"Sign in": tx("Sign in", "ಸೈನ್ ಇನ್"), "Create account": tx("Create account", "ಖಾತೆ ತೆರೆಯಿರಿ")}
+        mode = st.radio(
+            tx("Choose an option", "ಒಂದು ಆಯ್ಕೆಯನ್ನು ಆರಿಸಿ"),
+            list(mode_labels.keys()),
+            format_func=mode_labels.get,
+            horizontal=True,
+            label_visibility="collapsed",
+        )
         if mode == "Sign in":
             with st.form("login_form", clear_on_submit=False):
-                email = st.text_input("Email", max_chars=120).strip().lower()
-                password = st.text_input("Password", type="password", max_chars=128)
-                submitted = st.form_submit_button("Sign in", type="primary")
+                email = st.text_input(tx("Email", "ಇಮೇಲ್"), max_chars=120).strip().lower()
+                password = st.text_input(tx("Password", "ಪಾಸ್‌ವರ್ಡ್"), type="password", max_chars=128)
+                submitted = st.form_submit_button(tx("Sign in", "ಸೈನ್ ಇನ್"), type="primary")
             if submitted:
                 now = time.time()
                 attempts = [t for t in LOGIN_FAILURES.get(email, []) if now - t < RATE_LIMIT_SECONDS]
                 if len(attempts) >= MAX_LOGIN_FAILURES:
-                    st.error("Too many attempts. Please wait 15 minutes and try again.")
+                    st.error(tx("Too many attempts. Please wait 15 minutes and try again.", "ಹಲವು ವಿಫಲ ಪ್ರಯತ್ನಗಳಾಗಿವೆ. 15 ನಿಮಿಷ ಕಾಯ್ದು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
                 else:
-                    conn = backend.get_db()
-                    try:
-                        row = conn.execute("SELECT id, email, name, pw_hash FROM users WHERE email = ?", (email,)).fetchone()
-                    finally:
-                        conn.close()
-                    stored_hash = row["pw_hash"] if row else backend.DUMMY_HASH
-                    valid = bool(check_password_hash(stored_hash, password) and row)
-                    if valid:
+                    user = core.authenticate_user(email, password)
+                    if user:
                         LOGIN_FAILURES.pop(email, None)
-                        set_signed_in_user(row)
+                        set_signed_in_user(user)
                         st.rerun()
                     else:
                         attempts.append(now)
                         LOGIN_FAILURES[email] = attempts
-                        st.error("Email or password is incorrect.")
+                        st.error(tx("Email or password is incorrect.", "ಇಮೇಲ್ ಅಥವಾ ಪಾಸ್‌ವರ್ಡ್ ತಪ್ಪಾಗಿದೆ."))
         else:
             with st.form("register_form", clear_on_submit=True):
-                name = st.text_input("Full name", max_chars=80).strip()
-                email = st.text_input("Email", max_chars=120).strip().lower()
-                password = st.text_input("Password", type="password", max_chars=128)
-                submitted = st.form_submit_button("Create account", type="primary")
+                name = st.text_input(tx("Full name", "ಪೂರ್ಣ ಹೆಸರು"), max_chars=80).strip()
+                email = st.text_input(tx("Email", "ಇಮೇಲ್"), max_chars=120).strip().lower()
+                password = st.text_input(tx("Password", "ಪಾಸ್‌ವರ್ಡ್"), type="password", max_chars=128)
+                submitted = st.form_submit_button(tx("Create account", "ಖಾತೆ ತೆರೆಯಿರಿ"), type="primary")
             if submitted:
                 if not name:
-                    st.error("Enter your name.")
-                elif not backend.EMAIL_RE.fullmatch(email):
-                    st.error("Enter a valid email address.")
+                    st.error(tx("Enter your name.", "ನಿಮ್ಮ ಹೆಸರನ್ನು ನಮೂದಿಸಿ."))
+                elif not core.EMAIL_RE.fullmatch(email):
+                    st.error(tx("Enter a valid email address.", "ಮಾನ್ಯವಾದ ಇಮೇಲ್ ವಿಳಾಸವನ್ನು ನಮೂದಿಸಿ."))
                 elif len(password) < 8 or not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
-                    st.error("Use at least 8 characters, including a letter and a number.")
+                    st.error(tx("Use at least 8 characters, including a letter and a number.", "ಕನಿಷ್ಠ 8 ಅಕ್ಷರಗಳು, ಒಂದು ಅಕ್ಷರ ಮತ್ತು ಒಂದು ಸಂಖ್ಯೆಯನ್ನು ಬಳಸಿ."))
                 else:
-                    conn = backend.get_db()
                     try:
-                        cursor = conn.execute(
-                            "INSERT INTO users (email, name, pw_hash) VALUES (?, ?, ?)",
-                            (email, name, generate_password_hash(password)),
-                        )
-                        conn.commit()
-                        user = {"id": cursor.lastrowid, "email": email, "name": name}
-                    except sqlite3.IntegrityError:
+                        user = core.create_user(email, name, password)
+                    except core.DuplicateEmailError:
                         user = None
-                    finally:
-                        conn.close()
                     if user:
                         set_signed_in_user(user)
-                        st.success("Your account is ready.")
+                        st.success(tx("Your account is ready.", "ನಿಮ್ಮ ಖಾತೆ ಸಿದ್ಧವಾಗಿದೆ."))
                         st.rerun()
                     else:
-                        st.error("An account with that email already exists. Sign in instead.")
-    st.markdown("""
-    <section class="terra-section terra-practices" id="our-approach"><div class="terra-eyebrow" style="color:#75816d">How AgriAI helps</div>
-    <h2>Useful guidance, grounded in the growing season.</h2><div class="terra-grid3">
-    <article class="terra-card"><h3>📷 Check a crop photo</h3><p>Screen supported crop images for familiar patterns and see possible signs in plain language.</p></article>
-    <article class="terra-card"><h3>🌱 Learn what to look for</h3><p>Explore crop notes, practical growing tips, and bilingual guidance for your next field check.</p></article>
-    <article class="terra-card"><h3>📈 Plan with useful tools</h3><p>View dated indicative rates and calculate basic input quantities and land-area conversions.</p></article></div></section>
+                        st.error(tx("An account with that email already exists. Sign in instead.", "ಈ ಇಮೇಲ್‌ನಲ್ಲಿ ಈಗಾಗಲೇ ಖಾತೆ ಇದೆ. ಸೈನ್ ಇನ್ ಮಾಡಿ."))
+    st.markdown(f"""
+    <section class="terra-section terra-practices" id="our-approach"><div class="terra-eyebrow" style="color:#75816d">{tx('How AgriAI helps', 'AgriAI ಹೇಗೆ ಸಹಾಯ ಮಾಡುತ್ತದೆ')}</div>
+    <h2>{tx('Useful guidance, grounded in the growing season.', 'ಬೆಳೆಯ ಋತುವಿಗೆ ತಕ್ಕ ಉಪಯುಕ್ತ ಮಾರ್ಗದರ್ಶನ.')}</h2><div class="terra-grid3">
+    <article class="terra-card"><h3>{tx('📷 Check a crop photo', '📷 ಬೆಳೆ ಚಿತ್ರ ಪರಿಶೀಲಿಸಿ')}</h3><p>{tx('Screen crop photos with calibrated triage and bilingual English + Kannada explanations.', 'ಕ್ಯಾಲಿಬ್ರೇಟೆಡ್ ತೀವ್ರತೆ ಪರೀಕ್ಷೆ ಮತ್ತು ದ್ವಿಭಾಷಾ ವಿವರಣೆಯೊಂದಿಗೆ ಬೆಳೆ ಚಿತ್ರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ.')}</p></article>
+    <article class="terra-card"><h3>{tx('🎙️ Ask by voice or text', '🎙️ ಧ್ವನಿ ಅಥವಾ ಪಠ್ಯದಲ್ಲಿ ಕೇಳಿ')}</h3><p>{tx('Use the bilingual Field Advisor with live Google Search grounding and spoken audio playback.', 'Google Search ಆಧಾರಿತ ದ್ವಿಭಾಷಾ ಕೃಷಿ ಸಲಹೆಗಾರ ಮತ್ತು ಧ್ವನಿ ಪ್ಲೇಬ್ಯಾಕ್ ಬಳಸಿ.')}</p></article>
+    <article class="terra-card"><h3>{tx('📈 Plan with useful tools', '📈 ಕೃಷಿ ಸಾಧನಗಳಿಂದ ಯೋಜಿಸಿ')}</h3><p>{tx('View live and shared mandi rates, regional alerts, and everyday farm calculators.', 'ನೇರ ಮತ್ತು ಹಂಚಿದ ಮಾರುಕಟ್ಟೆ ದರಗಳು, ಪ್ರಾದೇಶಿಕ ಎಚ್ಚರಿಕೆಗಳು ಮತ್ತು ಕೃಷಿ ಲೆಕ್ಕಾಚಾರಗಳನ್ನು ನೋಡಿ.')}</p></article></div></section>
     <section class="terra-farm"><div class="terra-farm-image" role="img" aria-label="Farmer caring for crops"></div><div class="terra-farm-copy">
-    <div class="terra-eyebrow" style="color:#d7e8ad">A field-first approach</div><h2>Technology should make field knowledge easier to use.</h2>
-    <p>AgriAI is a helpful starting point: take a clear photo, review the signs, and decide what to check next. A local agriculture expert can help confirm the cause.</p></div></section>
-    <section class="terra-section" id="supported-crops"><div class="terra-eyebrow" style="color:#75816d">In season, in the field</div><h2>Five supported crops. One place to start.</h2>
-    <div class="terra-crops"><div class="terra-crop"><b>🌾 Rice</b><span>Kharif · clay soil</span></div><div class="terra-crop"><b>🌽 Maize</b><span>Kharif and rabi</span></div><div class="terra-crop"><b>🍅 Tomato</b><span>Rabi and summer</span></div><div class="terra-crop"><b>🌴 Arecanut</b><span>Year-round</span></div><div class="terra-crop"><b>🌿 Ragi</b><span>Kharif · hardy crop</span></div></div></section>
-    <section class="terra-section" id="field-notes"><div class="terra-eyebrow" style="color:#75816d">Field notes</div><h2>Look closely. Learn as you grow.</h2><div class="terra-notes">
-    <article class="terra-note"><img src="/app/static/images/terra-hands-soil.jpg" alt="Hands caring for living soil"><div class="terra-note-copy"><small>Soil &amp; care</small><h3>Start with the ground beneath the crop.</h3><p>Use soil testing and local recommendations to guide nutrient decisions.</p></div></article>
-    <article class="terra-note"><img src="/app/static/images/terra-seasonal-harvest.jpg" alt="Seasonal harvest"><div class="terra-note-copy"><small>Seasonal growing</small><h3>Keep a steady eye on the season.</h3><p>Track crop stage, water, and local conditions as you plan field work.</p></div></article>
-    <article class="terra-note"><img src="/app/static/images/terra-soil-life.jpg" alt="Healthy soil and green crops"><div class="terra-note-copy"><small>Plant health</small><h3>Notice changes before they spread.</h3><p>Photograph symptoms clearly and compare several plants over time.</p></div></article></div></section>
-    <section class="terra-cta-panel"><div class="terra-eyebrow">Your next field check</div><h2>Make your next growing decision with more confidence.</h2><p>Open your field desk for crop scans, growing guides, indicative rates, and farm calculators.</p><a class="terra-cta" href="#auth" style="background:#233b2b;color:white">Get started ↗</a></section>
-    <footer class="terra-footer"><div><div class="terra-brand">AgriAI.</div><small>Practical crop guidance · English + ಕನ್ನಡ</small></div><div>Rooted in the field. Growing together.</div></footer>
+    <div class="terra-eyebrow" style="color:#d7e8ad">{tx('A field-first approach', 'ಕ್ಷೇತ್ರ-ಮೊದಲ ವಿಧಾನ')}</div><h2>{tx('Technology should make field knowledge easier to use.', 'ತಂತ್ರಜ್ಞಾನವು ಕೃಷಿ ಜ್ಞಾನವನ್ನು ಬಳಸಲು ಸುಲಭಗೊಳಿಸಬೇಕು.')}</h2>
+    <p>{tx('AgriAI is a helpful starting point: take a clear photo, review the signs, and decide what to check next. A local agriculture expert can help confirm the cause.', 'AgriAI ಒಂದು ಸಹಾಯಕ ಆರಂಭಿಕ ಸಾಧನ: ಸ್ಪಷ್ಟ ಚಿತ್ರ ತೆಗೆದು, ಲಕ್ಷಣಗಳನ್ನು ಪರಿಶೀಲಿಸಿ, ಮುಂದಿನ ಕ್ರಮ ನಿರ್ಧರಿಸಿ. ಚಿಕಿತ್ಸೆಗೆ ಸ್ಥಳೀಯ ಕೃಷಿ ತಜ್ಞರನ್ನು ಸಂಪರ್ಕಿಸಿ.')}</p></div></section>
+    <section class="terra-section" id="supported-crops"><div class="terra-eyebrow" style="color:#75816d">{tx('In season, in the field', 'ಋತುವಿನಲ್ಲಿ, ಹೊಲದಲ್ಲಿ')}</div><h2>{tx('Five core crops plus Gemini extended screening.', 'ಐದು ಮುಖ್ಯ ಬೆಳೆಗಳು ಮತ್ತು Gemini ವಿಸ್ತೃತ ಪರಿಶೀಲನೆ.')}</h2>
+    <div class="terra-crops"><div class="terra-crop"><b>🌾 {crop_name('rice')}</b><span>{tx('Kharif · clay soil', 'ಖರೀಫ್ · ಜೇಡಿ ಮಣ್ಣು')}</span></div><div class="terra-crop"><b>🌽 {crop_name('maize')}</b><span>{tx('Kharif and rabi', 'ಖರೀಫ್ ಮತ್ತು ರಬಿ')}</span></div><div class="terra-crop"><b>🍅 {crop_name('tomato')}</b><span>{tx('Rabi and summer', 'ರಬಿ ಮತ್ತು ಬೇಸಿಗೆ')}</span></div><div class="terra-crop"><b>🌴 {crop_name('arecanut')}</b><span>{tx('Year-round', 'ವರ್ಷಪೂರ್ತಿ')}</span></div><div class="terra-crop"><b>🌿 {crop_name('ragi')}</b><span>{tx('Kharif · hardy crop', 'ಖರೀಫ್ · ಗಟ್ಟಿ ಬೆಳೆ')}</span></div></div></section>
+    <section class="terra-section" id="field-notes"><div class="terra-eyebrow" style="color:#75816d">{tx('Field notes', 'ಕ್ಷೇತ್ರ ಟಿಪ್ಪಣಿಗಳು')}</div><h2>{tx('Look closely. Learn as you grow.', 'ಹತ್ತಿರದಿಂದ ಗಮನಿಸಿ. ಬೆಳೆದಂತೆ ಕಲಿಯಿರಿ.')}</h2><div class="terra-notes">
+    <article class="terra-note"><img src="/app/static/images/terra-hands-soil.jpg" alt="Hands caring for living soil"><div class="terra-note-copy"><small>{tx('Soil & care', 'ಮಣ್ಣು ಮತ್ತು ಆರೈಕೆ')}</small><h3>{tx('Start with the ground beneath the crop.', 'ಬೆಳೆಯ ಕೆಳಗಿನ ಮಣ್ಣಿನಿಂದ ಪ್ರಾರಂಭಿಸಿ.')}</h3><p>{tx('Use soil testing and local recommendations to guide nutrient decisions.', 'ಪೋಷಕಾಂಶ ನಿರ್ಧಾರಗಳಿಗೆ ಮಣ್ಣಿನ ಪರೀಕ್ಷೆ ಮತ್ತು ಸ್ಥಳೀಯ ಶಿಫಾರಸುಗಳನ್ನು ಬಳಸಿ.')}</p></div></article>
+    <article class="terra-note"><img src="/app/static/images/terra-seasonal-harvest.jpg" alt="Seasonal harvest"><div class="terra-note-copy"><small>{tx('Seasonal growing', 'ಋತುಮಾನದ ಕೃಷಿ')}</small><h3>{tx('Keep a steady eye on the season.', 'ಋತುವಿನ ಮೇಲೆ ನಿರಂತರ ನಿಗಾ ಇಡಿ.')}</h3><p>{tx('Track crop stage, water, and local conditions as you plan field work.', 'ಬೆಳೆ ಹಂತ, ನೀರು ಮತ್ತು ಸ್ಥಳೀಯ ಪರಿಸ್ಥಿತಿಗಳನ್ನು ಗಮನಿಸಿ ಕೆಲಸ ಯೋಜಿಸಿ.')}</p></div></article>
+    <article class="terra-note"><img src="/app/static/images/terra-soil-life.jpg" alt="Healthy soil and green crops"><div class="terra-note-copy"><small>{tx('Plant health', 'ಸಸ್ಯ ಆರೋಗ್ಯ')}</small><h3>{tx('Notice changes before they spread.', 'ಹರಡುವ ಮುನ್ನವೇ ಬದಲಾವಣೆಗಳನ್ನು ಗಮನಿಸಿ.')}</h3><p>{tx('Photograph symptoms clearly and compare several plants over time.', 'ಲಕ್ಷಣಗಳ ಸ್ಪಷ್ಟ ಚಿತ್ರ ತೆಗೆದು ಹಲವು ಸಸ್ಯಗಳನ್ನು ಹೋಲಿಸಿ.')}</p></div></article></div></section>
+    <section class="terra-cta-panel"><div class="terra-eyebrow">{tx('Your next field check', 'ನಿಮ್ಮ ಮುಂದಿನ ಪರಿಶೀಲನೆ')}</div><h2>{tx('Make your next growing decision with more confidence.', 'ನಿಮ್ಮ ಮುಂದಿನ ಕೃಷಿ ನಿರ್ಧಾರವನ್ನು ಹೆಚ್ಚು ವಿಶ್ವಾಸದಿಂದ ತೆಗೆದುಕೊಳ್ಳಿ.')}</h2><p>{tx('Open your field desk for crop scans, voice advisor, growing guides, live rates, and farm calculators.', 'ಬೆಳೆ ಪರಿಶೀಲನೆ, ಧ್ವನಿ ಸಲಹೆಗಾರ, ಮಾರ್ಗದರ್ಶಿ, ನೇರ ದರ ಮತ್ತು ಕೃಷಿ ಸಾಧನಗಳಿಗಾಗಿ ನಿಮ್ಮ ಡೆಸ್ಕ್ ತೆರೆಯಿರಿ.')}</p><a class="terra-cta" href="#auth" style="background:#233b2b;color:white">{tx('Get started ↗', 'ಪ್ರಾರಂಭಿಸಿ ↗')}</a></section>
+    <footer class="terra-footer"><div><div class="terra-brand">AgriAI.</div><small>{tx('Practical crop guidance · English + ಕನ್ನಡ', 'ಪ್ರಾಯೋಗಿಕ ಬೆಳೆ ಮಾರ್ಗದರ್ಶನ · English + ಕನ್ನಡ')}</small></div><div>{tx('Rooted in the field. Growing together.', 'ಕ್ಷೇತ್ರದಲ್ಲಿ ಬೇರೂರಿದೆ. ಒಟ್ಟಾಗಿ ಬೆಳೆಯೋಣ.')}</div></footer>
     """, unsafe_allow_html=True)
 
 
@@ -471,72 +485,44 @@ def disease_guidance(label):
     )
 
 
-def run_scan(photo_bytes, selected_crop=None):
-    if len(photo_bytes) > 5 * 1024 * 1024:
-        return {"error": "Choose an image smaller than 5 MB."}
-    try:
-        Image.open(io.BytesIO(photo_bytes)).verify()
-        image = Image.open(io.BytesIO(photo_bytes)).convert("RGB")
-    except Exception:
-        return {"error": "That file is not a valid image."}
-
-    x = np.expand_dims(np.asarray(image.resize((backend.IMG, backend.IMG)), dtype=np.float32), 0)
-    try:
-        probs = np.asarray(backend.model(x, training=False)[0], dtype=np.float64)
-    except Exception:
-        return {"error": "The server could not analyze this photo. Please try again later."}
-    if probs.ndim != 1 or len(probs) != len(backend.labels) or not np.all(np.isfinite(probs)):
-        return {"error": "The model output does not match the configured disease labels."}
-
-    crop_scores = {
-        key: float(sum(probs[i] for i, label in enumerate(backend.labels) if label.startswith(key + "_")))
-        for key in backend.CROP_NAMES
-    }
-    detected_crop = max(crop_scores, key=crop_scores.get)
-    crop_confidence = crop_scores[detected_crop]
-    if crop_confidence < 0.35:
-        return {"error": "The supported crop could not be identified clearly. Try a close, well-lit photo of a rice, maize, tomato, arecanut, or ragi leaf."}
-    if selected_crop and selected_crop != "auto" and detected_crop != selected_crop:
-        return {"error": f"The photo looks more like {CROPS[detected_crop]['name']} than {CROPS[selected_crop]['name']}. Check the crop selection and try again."}
-
-    crop_indices = [i for i, label in enumerate(backend.labels) if label.startswith(detected_crop + "_")]
-    best = sorted(crop_indices, key=lambda i: probs[i], reverse=True)[:3]
-    if not best:
-        return {"error": "No disease labels are configured for this crop."}
-    return {
-        "crop": detected_crop,
-        "crop_confidence": crop_confidence,
-        "results": [{"label": backend.labels[i], "confidence": float(probs[i])} for i in best],
-        "photo": photo_bytes,
-        "date": date.today().isoformat(),
-    }
+def run_scan(photo_bytes, selected_crop="auto"):
+    return core.run_crop_model(photo_bytes, selected_crop)
 
 
-def render_scan_result(result):
-    crop = CROPS[result["crop"]]
-    st.success(f"{tx('Detected crop', 'ಪತ್ತೆಯಾದ ಬೆಳೆ')}: {crop_name(result['crop'])} · {result['crop_confidence']:.0%} {tx('confidence', 'ಖಚಿತತೆ')}")
-    best = result["results"][0]
-    label = best["label"]
-    display_disease_name = disease_name(label)
-    confidence = best["confidence"]
-    if confidence < 0.30:
-        st.warning(tx("The model is not confident about this photo. Try a clear close-up in good light.", "ಈ ಚಿತ್ರದ ಬಗ್ಗೆ ಮಾದರಿಗೆ ಖಚಿತತೆ ಕಡಿಮೆ. ಉತ್ತಮ ಬೆಳಕಿನಲ್ಲಿ ಹತ್ತಿರದಿಂದ ಸ್ಪಷ್ಟ ಚಿತ್ರ ತೆಗೆದುಕೊಳ್ಳಿ."))
+def _persist_scan_update(user, result, *, triage=None, diagnosis=None, notes=None):
+    record_id = result.get("record_id")
+    if user and not user.get("is_demo") and record_id:
+        core.update_scan_record(record_id, user["id"], triage=triage, diagnosis=diagnosis, notes=notes)
+
+
+def render_scan_result(result, user=None):
+    is_extended = result.get("mode") == "gemini_extended"
+    if is_extended:
+        st.info(tx("Extended crop screening via Gemini Vision (outside the 5 local model crops).", "ವಿಸ್ತೃತ ಬೆಳೆ ಪರಿಶೀಲನೆ (ಸ್ಥಳೀಯ 5 ಬೆಳೆಗಳ ಹೊರತಾದ ಬೆಳೆಗೆ Gemini ದೃಷ್ಟಿ ವಿಶ್ಲೇಷಣೆ)."))
     else:
-        st.subheader(display_disease_name)
-        st.progress(min(max(confidence, 0.0), 1.0), text=f"{tx('Model score', 'ಮಾದರಿಯ ಅಂಕ')}: {confidence:.0%}")
-        english, kannada = disease_guidance(label)
-        with st.expander(tx("Disease information", "ರೋಗದ ಮಾಹಿತಿ"), expanded=True):
-            if st.session_state.get("language") == "ಕನ್ನಡ":
-                st.markdown(f"**ಸಂಭವ್ಯ ಲಕ್ಷಣಗಳು:** {kannada}")
-                st.markdown("**ಪರಿಶೀಲನೆ ಮತ್ತು ಮುಂದಿನ ಕ್ರಮ:** ಪೂರ್ಣ ಸಸ್ಯ ಮತ್ತು ಹಾನಿಗೊಂಡ ಎಲೆಗಳ ಚಿತ್ರ ತೆಗೆದು, ಲಕ್ಷಣ ಆರಂಭವಾದ ದಿನವನ್ನು ದಾಖಲಿಸಿ. ಚಿಕಿತ್ಸೆಗೂ ಮೊದಲು ಸ್ಥಳೀಯ ಕೃಷಿ ಅಧಿಕಾರಿಯಿಂದ ದೃಢಪಡಿಸಿಕೊಳ್ಳಿ.")
-            else:
-                st.markdown(f"**Possible signs:** {english}")
-                st.markdown("**Check and next step:** Photograph the whole plant and affected leaves, note when symptoms began, and ask a local agriculture officer to confirm before treatment.")
-    if len(result["results"]) > 1:
-        with st.expander(tx("Other model results", "ಮಾದರಿಯ ಇತರ ಫಲಿತಾಂಶಗಳು")):
-            for item in result["results"][1:]:
-                st.write(f"{disease_name(item['label'])} — {item['confidence']:.0%}")
-    st.caption(tx("AI screening only. Confirm with a local agriculture expert before treatment.", "ಇದು AI ಪ್ರಾಥಮಿಕ ಪರಿಶೀಲನೆ ಮಾತ್ರ. ಚಿಕಿತ್ಸೆಗೂ ಮೊದಲು ಸ್ಥಳೀಯ ಕೃಷಿ ತಜ್ಞರಿಂದ ದೃಢಪಡಿಸಿಕೊಳ್ಳಿ."))
+        st.success(f"{tx('Detected crop', 'ಪತ್ತೆಯಾದ ಬೆಳೆ')}: {crop_name(result['crop'])} · {result['crop_confidence']:.0%} {tx('confidence', 'ಖಚಿತತೆ')}")
+        best = result["results"][0]
+        label = best["label"]
+        display_disease_name = disease_name(label)
+        confidence = best["confidence"]
+        if confidence < 0.30:
+            st.warning(tx("The model is not confident about this photo. Try a clear close-up in good light.", "ಈ ಚಿತ್ರದ ಬಗ್ಗೆ ಮಾದರಿಗೆ ಖಚಿತತೆ ಕಡಿಮೆ. ಉತ್ತಮ ಬೆಳಕಿನಲ್ಲಿ ಹತ್ತಿರದಿಂದ ಸ್ಪಷ್ಟ ಚಿತ್ರ ತೆಗೆದುಕೊಳ್ಳಿ."))
+        else:
+            st.subheader(display_disease_name)
+            st.progress(min(max(confidence, 0.0), 1.0), text=f"{tx('Model score', 'ಮಾದರಿಯ ಅಂಕ')}: {confidence:.0%}")
+            english, kannada = disease_guidance(label)
+            with st.expander(tx("Disease information", "ರೋಗದ ಮಾಹಿತಿ"), expanded=True):
+                if st.session_state.get("language") == "ಕನ್ನಡ":
+                    st.markdown(f"**ಸಂಭವ್ಯ ಲಕ್ಷಣಗಳು:** {kannada}")
+                    st.markdown("**ಪರಿಶೀಲನೆ ಮತ್ತು ಮುಂದಿನ ಕ್ರಮ:** ಪೂರ್ಣ ಸಸ್ಯ ಮತ್ತು ಹಾನಿಗೊಂಡ ಎಲೆಗಳ ಚಿತ್ರ ತೆಗೆದು, ಲಕ್ಷಣ ಆರಂಭವಾದ ದಿನವನ್ನು ದಾಖಲಿಸಿ. ಚಿಕಿತ್ಸೆಗೂ ಮೊದಲು ಸ್ಥಳೀಯ ಕೃಷಿ ಅಧಿಕಾರಿಯಿಂದ ದೃಢಪಡಿಸಿಕೊಳ್ಳಿ.")
+                else:
+                    st.markdown(f"**Possible signs:** {english}")
+                    st.markdown("**Check and next step:** Photograph the whole plant and affected leaves, note when symptoms began, and ask a local agriculture officer to confirm before treatment.")
+        if len(result["results"]) > 1:
+            with st.expander(tx("Other model results", "ಮಾದರಿಯ ಇತರ ಫಲಿತಾಂಶಗಳು")):
+                for item in result["results"][1:]:
+                    st.write(f"{disease_name(item['label'])} — {item['confidence']:.0%}")
+        st.caption(tx("AI screening only. Confirm with a local agriculture expert before treatment.", "ಇದು AI ಪ್ರಾಥಮಿಕ ಪರಿಶೀಲನೆ ಮಾತ್ರ. ಚಿಕಿತ್ಸೆಗೂ ಮೊದಲು ಸ್ಥಳೀಯ ಕೃಷಿ ತಜ್ಞರಿಂದ ದೃಢಪಡಿಸಿಕೊಳ್ಳಿ."))
 
     key = setting("GEMINI_API_KEY")
     st.divider()
@@ -562,12 +548,14 @@ def render_scan_result(result):
             if check_gemini_rate_limit():
                 try:
                     with st.spinner(tx("Evaluating photo quality and severity…", "ಚಿತ್ರದ ಗುಣಮಟ್ಟ ಮತ್ತು ತೀವ್ರತೆಯನ್ನು ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ…")):
-                        st.session_state.scan_triage = gemini_features.triage_crop_photo(
+                        triage_data = gemini_features.triage_crop_photo(
                             key,
                             result["photo"],
-                            expected_crop=result["crop"],
+                            expected_crop=None if is_extended else result["crop"],
                             notes=field_notes,
                         )
+                    st.session_state.scan_triage = triage_data
+                    _persist_scan_update(user, result, triage=triage_data, notes=field_notes)
                 except Exception:
                     st.error(tx("Calibrated photo triage is currently unavailable.", "ಫೋಟೋ ತೀವ್ರತೆ ಪರೀಕ್ಷೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
 
@@ -576,18 +564,31 @@ def render_scan_result(result):
             if check_gemini_rate_limit():
                 try:
                     with st.spinner(tx("Generating structured English + ಕನ್ನಡ guidance…", "ಇಂಗ್ಲಿಷ್ ಮತ್ತು ಕನ್ನಡ ಮಾರ್ಗದರ್ಶನ ಸಿದ್ಧಪಡಿಸಲಾಗುತ್ತಿದೆ…")):
-                        report = gemini_features.diagnose_crop_photo(
-                            key,
-                            result["photo"],
-                            crop_name=crop["name"],
-                            scan_label=label,
-                            scan_confidence=confidence,
-                            notes=field_notes,
-                            triage=st.session_state.get("scan_triage"),
-                            model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
-                        )
-                    st.session_state.scan_diagnosis = report.model_dump()
+                        if is_extended:
+                            report = gemini_features.diagnose_general_crop(
+                                key,
+                                result["photo"],
+                                notes=field_notes,
+                                triage=st.session_state.get("scan_triage"),
+                                model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                            )
+                        else:
+                            crop_obj = CROPS[result["crop"]]
+                            best_item = result["results"][0]
+                            report = gemini_features.diagnose_crop_photo(
+                                key,
+                                result["photo"],
+                                crop_name=crop_obj["name"],
+                                scan_label=best_item["label"],
+                                scan_confidence=best_item["confidence"],
+                                notes=field_notes,
+                                triage=st.session_state.get("scan_triage"),
+                                model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                            )
+                    diag_dict = report.model_dump()
+                    st.session_state.scan_diagnosis = diag_dict
                     st.session_state.scan_audio_bytes = None
+                    _persist_scan_update(user, result, diagnosis=diag_dict, notes=field_notes)
                 except Exception:
                     st.error(tx("The AI diagnosis service is unavailable. Please try again later.", "AI ವಿಶ್ಲೇಷಣೆ ಸೇವೆ ಈಗ ಲಭ್ಯವಿಲ್ಲ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
 
@@ -666,21 +667,37 @@ def page_home(user):
         with col:
             st.subheader(f"{icon} {title}")
             st.write(text)
-    if st.session_state.get("recent_scans"):
+    history_items = st.session_state.get("recent_scans", [])
+    if not user.get("is_demo"):
+        history_items = core.list_user_scans(user["id"], limit=5)
+        st.session_state.recent_scans = history_items
+    if history_items:
         st.subheader(tx("Recent checks", "ಇತ್ತೀಚಿನ ಪರಿಶೀಲನೆಗಳು"))
-        for item in st.session_state.recent_scans[:5]:
-            st.write(f"{CROPS[item['crop']]['icon']} {crop_name(item['crop'])} · {disease_name(item['label'])} · {item['date']}")
+        for item in history_items[:5]:
+            sev = ""
+            if item.get("triage"):
+                sev = f" · {tx('Severity', 'ತೀವ್ರತೆ')} {item['triage'].get('severity_score', 0):.1f}/3"
+            st.write(f"{crop_icon(item['crop'])} {crop_name(item['crop'])} · {disease_name(item['label'])}{sev} · {item['date']}")
 
 
-def page_scan():
+def page_scan(user):
     st.title(tx("Crop health scan", "ಬೆಳೆ ಆರೋಗ್ಯ ಪರಿಶೀಲನೆ"))
-    st.write(tx("Upload a clear crop photo. AgriAI will identify the supported crop automatically.", "ಬೆಳೆಯ ಸ್ಪಷ್ಟ ಚಿತ್ರವನ್ನು ಅಪ್‌ಲೋಡ್ ಮಾಡಿ. AgriAI ಬೆಂಬಲಿತ ಬೆಳೆಯನ್ನು ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಗುರುತಿಸುತ್ತದೆ."))
+    st.write(tx("Upload a clear crop photo. AgriAI will screen for plant clarity, supported crops, and visible symptoms.", "ಬೆಳೆಯ ಸ್ಪಷ್ಟ ಚಿತ್ರವನ್ನು ಅಪ್‌ಲೋಡ್ ಮಾಡಿ. AgriAI ಚಿತ್ರದ ಸ್ಪಷ್ಟತೆ, ಬೆಂಬಲಿತ ಬೆಳೆ ಮತ್ತು ಲಕ್ಷಣಗಳನ್ನು ಪರಿಶೀಲಿಸುತ್ತದೆ."))
     crop_options = ["auto", *CROPS]
     selected = st.selectbox(
         tx("Crop selection (optional)", "ಬೆಳೆ ಆಯ್ಕೆ (ಐಚ್ಛಿಕ)"),
         crop_options,
         format_func=lambda key: tx("🤖 Auto-detect crop", "🤖 ಬೆಳೆಯನ್ನು ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಪತ್ತೆಮಾಡಿ") if key == "auto" else f"{CROPS[key]['icon']} {crop_name(key)}",
     )
+    api_key = setting("GEMINI_API_KEY")
+    use_guardrail = False
+    if api_key:
+        use_guardrail = st.checkbox(
+            tx("Run Gemini non-plant & clarity guardrail automatically (recommended)", "Gemini ಅಸಂಬದ್ಧ ಚಿತ್ರ ಮತ್ತು ಸ್ಪಷ್ಟತೆ ತಪಾಸಣೆಯನ್ನು ಸ್ವಯಂಚಾಲಿತವಾಗಿ ನಡೆಸಿ (ಶಿಫಾರಸು)"),
+            value=True,
+            key="scan_guardrail_enabled",
+        )
+
     photo = st.file_uploader(tx("Photo of the affected part", "ಹಾನಿಗೊಂಡ ಭಾಗದ ಚಿತ್ರ"), type=["jpg", "jpeg", "png", "webp"], max_upload_size=5)
     if photo:
         valid_image = True
@@ -691,20 +708,119 @@ def page_scan():
             valid_image = False
             st.error(scan_error_text("That file is not a valid image."))
         if valid_image and st.button(tx("Detect disease", "ರೋಗ ಪತ್ತೆಮಾಡಿ"), type="primary", key="detect_disease"):
-            with st.spinner(tx("Checking the photo and analyzing the crop…", "ಚಿತ್ರವನ್ನು ಪರಿಶೀಲಿಸಿ ಬೆಳೆಯನ್ನು ವಿಶ್ಲೇಷಿಸಲಾಗುತ್ತಿದೆ…")):
-                result = run_scan(photo.getvalue(), selected)
-            if "error" in result:
-                st.error(scan_error_text(result["error"]))
-                st.session_state.last_scan = None
-            else:
-                st.session_state.last_scan = result
-                st.session_state.scan_triage = None
-                st.session_state.scan_diagnosis = None
-                st.session_state.scan_audio_bytes = None
-                st.session_state.recent_scans.insert(0, {"crop": result["crop"], "label": result["results"][0]["label"], "date": result["date"]})
+            photo_bytes = photo.getvalue()
+            triage_data = None
+            blocked_non_plant = False
+            if use_guardrail and api_key and check_gemini_rate_limit():
+                try:
+                    with st.spinner(tx("Running Gemini non-plant & clarity guardrail…", "Gemini ಚಿತ್ರ ಸ್ಪಷ್ಟತೆ ಮತ್ತು ಸಸ್ಯ ತಪಾಸಣೆ ನಡೆಯುತ್ತಿದೆ…")):
+                        triage_data = gemini_features.triage_crop_photo(
+                            api_key,
+                            photo_bytes,
+                            expected_crop=None if selected == "auto" else selected,
+                        )
+                    if triage_data["is_crop_photo"] < 0.45:
+                        blocked_non_plant = True
+                        st.error(tx(
+                            f"This image does not look like a crop leaf, stem, or fruit (crop photo score: {triage_data['is_crop_photo']:.0%}). Please upload a clear plant photo.",
+                            f"ಈ ಚಿತ್ರವು ಬೆಳೆಯ ಎಲೆ, ಕಾಂಡ ಅಥವಾ ಹಣ್ಣಿನಂತೆ ಕಾಣುತ್ತಿಲ್ಲ (ಬೆಳೆ ಚಿತ್ರ ಅಂಕ: {triage_data['is_crop_photo']:.0%}). ದಯವಿಟ್ಟು ಸ್ಪಷ್ಟ ಸಸ್ಯದ ಚಿತ್ರವನ್ನು ಅಪ್‌ಲೋಡ್ ಮಾಡಿ.",
+                        ))
+                        st.session_state.last_scan = None
+                    elif triage_data["photo_clear"] < 0.45:
+                        st.warning(tx("Photo clarity scored low—results may be less reliable. Try a sharper close-up in daylight.", "ಚಿತ್ರದ ಸ್ಪಷ್ಟತೆ ಕಡಿಮೆ ಇದೆ—ಫಲಿತಾಂಶ ಕಡಿಮೆ ನಿಖರವಾಗಿರಬಹುದು. ಹಗಲು ಬೆಳಕಿನಲ್ಲಿ ಸ್ಪಷ್ಟ ಚಿತ್ರ ಬಳಸಿ."))
+                except Exception:
+                    triage_data = None
+
+            if not blocked_non_plant:
+                with st.spinner(tx("Checking the photo and analyzing the crop…", "ಚಿತ್ರವನ್ನು ಪರಿಶೀಲಿಸಿ ಬೆಳೆಯನ್ನು ವಿಶ್ಲೇಷಿಸಲಾಗುತ್ತಿದೆ…")):
+                    result = run_scan(photo_bytes, selected)
+
+                # Fall back to Gemini extended crop screening if photo is a valid plant outside the 5 Keras classes
+                if (
+                    "error" in result
+                    and api_key
+                    and selected == "auto"
+                    and result.get("stage") == "crop_identification"
+                    and (triage_data is None or triage_data["is_crop_photo"] >= 0.45)
+                    and check_gemini_rate_limit()
+                ):
+                    try:
+                        with st.spinner(tx("Crop outside the 5 local classes—running Gemini extended screening…", "ಸ್ಥಳೀಯ 5 ಬೆಳೆಗಳ ಹೊರಗಿನ ಬೆಳೆ—Gemini ವಿಸ್ತೃತ ಪರಿಶೀಲನೆ ನಡೆಯುತ್ತಿದೆ…")):
+                            ext_report = gemini_features.diagnose_general_crop(
+                                api_key,
+                                photo_bytes,
+                                triage=triage_data,
+                                model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                            )
+                        diag_dict = ext_report.model_dump()
+                        result = {
+                            "mode": "gemini_extended",
+                            "crop": "other",
+                            "crop_confidence": triage_data["crop_match_confidence"] if triage_data else 0.75,
+                            "results": [{"label": "gemini_extended_screening", "confidence": 1.0}],
+                            "photo": photo_bytes,
+                            "date": date.today().isoformat(),
+                        }
+                        if not user.get("is_demo"):
+                            result["record_id"] = core.save_scan_record(
+                                user["id"],
+                                crop="other",
+                                label="gemini_extended_screening",
+                                confidence=result["crop_confidence"],
+                                triage=triage_data,
+                                diagnosis=diag_dict,
+                            )
+                        st.session_state.last_scan = result
+                        st.session_state.scan_triage = triage_data
+                        st.session_state.scan_diagnosis = diag_dict
+                        st.session_state.scan_audio_bytes = None
+                        st.session_state.recent_scans.insert(0, {
+                            "crop": "other",
+                            "label": "gemini_extended_screening",
+                            "date": result["date"],
+                            "triage": triage_data,
+                        })
+                    except Exception:
+                        st.error(scan_error_text(result["error"]))
+                        st.session_state.last_scan = None
+                elif "error" in result:
+                    st.error(scan_error_text(result["error"]))
+                    st.session_state.last_scan = None
+                else:
+                    if not user.get("is_demo"):
+                        result["record_id"] = core.save_scan_record(
+                            user["id"],
+                            crop=result["crop"],
+                            label=result["results"][0]["label"],
+                            confidence=result["results"][0]["confidence"],
+                            triage=triage_data,
+                        )
+                    st.session_state.last_scan = result
+                    st.session_state.scan_triage = triage_data
+                    st.session_state.scan_diagnosis = None
+                    st.session_state.scan_audio_bytes = None
+                    st.session_state.recent_scans.insert(0, {
+                        "crop": result["crop"],
+                        "label": result["results"][0]["label"],
+                        "date": result["date"],
+                        "triage": triage_data,
+                    })
     result = st.session_state.get("last_scan")
     if result:
-        render_scan_result(result)
+        render_scan_result(result, user=user)
+
+    if not user.get("is_demo"):
+        saved_scans = core.list_user_scans(user["id"], limit=10)
+        if saved_scans:
+            with st.expander(tx("Saved scan history", "ಉಳಿಸಿದ ಪರಿಶೀಲನೆಗಳ ಇತಿಹಾಸ")):
+                for entry in saved_scans:
+                    sev = f" · {tx('Severity', 'ತೀವ್ರತೆ')} {entry['triage']['severity_score']:.1f}/3" if entry.get("triage") else ""
+                    st.markdown(f"- {crop_icon(entry['crop'])} **{crop_name(entry['crop'])}** · {disease_name(entry['label'])}{sev} · `{entry['date']}`")
+                    if entry.get("diagnosis"):
+                        diag = entry["diagnosis"]
+                        summary = diag.get("summary_kn") if st.session_state.get("language") == "ಕನ್ನಡ" else diag.get("summary_en")
+                        if summary:
+                            st.caption(summary)
 
 
 def page_crops():
@@ -717,22 +833,14 @@ def page_crops():
             st.caption(season)
             st.write(f"**{tx('Soil', 'ಮಣ್ಣು')}:** {soil}")
             st.write(f"**{tx('Water', 'ನೀರು')}:** {water}")
-            st.write("**" + tx("Model labels", "ಮಾದರಿಯ ರೋಗ ವರ್ಗಗಳು") + ":** " + ", ".join(disease_name(label) for label in backend.labels if label.startswith(key + "_")))
+            st.write("**" + tx("Model labels", "ಮಾದರಿಯ ರೋಗ ವರ್ಗಗಳು") + ":** " + ", ".join(disease_name(label) for label in MODEL_LABELS if label.startswith(key + "_")))
 
 
 def get_market_rates():
-    conn = backend.get_db()
-    try:
-        row = conn.execute("SELECT data FROM market_rates WHERE id = 1").fetchone()
-    finally:
-        conn.close()
-    if not row:
+    data = core.get_market_rates_record()
+    if not data or not isinstance(data.get("prices"), dict):
         return {"prices": SAMPLE_RATES.copy(), "date": "Sample", "source": "Example rates"}
-    try:
-        data = json.loads(row["data"])
-        return data if isinstance(data, dict) and isinstance(data.get("prices"), dict) else {"prices": SAMPLE_RATES.copy(), "date": "Sample", "source": "Example rates"}
-    except (TypeError, ValueError):
-        return {"prices": SAMPLE_RATES.copy(), "date": "Sample", "source": "Example rates"}
+    return data
 
 
 def page_market(user):
@@ -815,24 +923,11 @@ def page_market(user):
         save = st.form_submit_button(tx("Save shared rates", "ಹಂಚಿದ ದರಗಳನ್ನು ಉಳಿಸಿ"), type="primary")
     if save:
         data = {"prices": values, "date": rate_day.isoformat(), "source": source.strip()}
-        conn = backend.get_db()
-        try:
-            conn.execute(
-                "INSERT INTO market_rates (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
-                (json.dumps(data),),
-            )
-            conn.commit()
-        finally:
-            conn.close()
+        core.save_market_rates_record(data)
         st.success(tx("Shared market rates saved.", "ಹಂಚಿದ ಮಾರುಕಟ್ಟೆ ದರಗಳನ್ನು ಉಳಿಸಲಾಗಿದೆ."))
         st.rerun()
     if st.button(tx("Reset to sample rates", "ಮಾದರಿ ದರಗಳಿಗೆ ಮರುಹೊಂದಿಸಿ")):
-        conn = backend.get_db()
-        try:
-            conn.execute("DELETE FROM market_rates WHERE id = 1")
-            conn.commit()
-        finally:
-            conn.close()
+        core.reset_market_rates_record()
         st.success(tx("Rates reset to sample values.", "ದರಗಳನ್ನು ಮಾದರಿ ಮೌಲ್ಯಗಳಿಗೆ ಮರುಹೊಂದಿಸಲಾಗಿದೆ."))
         st.rerun()
 
@@ -1018,11 +1113,18 @@ def page_advisor():
 
 def page_settings(user):
     st.title(tx("Settings", "ಸೆಟ್ಟಿಂಗ್‌ಗಳು"))
-    st.caption(tx("Manage your language and profile.", "ನಿಮ್ಮ ಭಾಷೆ ಮತ್ತು ಪ್ರೊಫೈಲ್ ವಿವರಗಳನ್ನು ನಿರ್ವಹಿಸಿ."))
+    st.caption(tx("Manage your language, profile, and account security.", "ನಿಮ್ಮ ಭಾಷೆ, ಪ್ರೊಫೈಲ್ ಮತ್ತು ಖಾತೆ ಭದ್ರತೆಯನ್ನು ನಿರ್ವಹಿಸಿ."))
 
     st.subheader(tx("Language", "ಭಾಷೆ"))
     st.selectbox(tx("Choose your app language", "ಆ್ಯಪ್ ಭಾಷೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ"), ["English", "ಕನ್ನಡ"], key="language")
     st.caption(tx("This setting changes the labels and guidance shown in the app.", "ಈ ಸೆಟ್ಟಿಂಗ್ ಆ್ಯಪ್‌ನಲ್ಲಿನ ಹೆಸರುಗಳು ಮತ್ತು ಮಾರ್ಗದರ್ಶನದ ಭಾಷೆಯನ್ನು ಬದಲಾಯಿಸುತ್ತದೆ."))
+
+    storage_label = "PostgreSQL (persistent)" if core.is_postgres() else "SQLite (local file)"
+    st.caption(f"{tx('Storage backend', 'ಡೇಟಾ ಸಂಗ್ರಹ')}: `{storage_label}`")
+
+    if user.get("is_demo"):
+        st.info(tx("You are viewing Demo mode. Create a free account to save scan history and profile settings.", "ನೀವು ಡೆಮೊ ಮೋಡ್‌ನಲ್ಲಿದ್ದೀರಿ. ಪರಿಶೀಲನೆ ಇತಿಹಾಸ ಮತ್ತು ಪ್ರೊಫೈಲ್ ಉಳಿಸಲು ಉಚಿತ ಖಾತೆ ತೆರೆಯಿರಿ."))
+        return
 
     st.subheader(tx("Profile", "ಪ್ರೊಫೈಲ್"))
     if st.session_state.pop("profile_saved", False):
@@ -1036,14 +1138,25 @@ def page_settings(user):
         if len(name) < 2:
             st.error(tx("Enter a name with at least 2 characters.", "ಕನಿಷ್ಠ 2 ಅಕ್ಷರಗಳಿರುವ ಹೆಸರನ್ನು ನಮೂದಿಸಿ."))
         else:
-            conn = backend.get_db()
-            try:
-                conn.execute("UPDATE users SET name = ? WHERE id = ?", (name, user["id"]))
-                conn.commit()
-            finally:
-                conn.close()
+            core.update_user_name(user["id"], name)
             st.session_state.profile_saved = True
             st.rerun()
+
+    st.subheader(tx("Change password", "ಪಾಸ್‌ವರ್ಡ್ ಬದಲಾಯಿಸಿ"))
+    with st.form("password_form", clear_on_submit=True):
+        current_pw = st.text_input(tx("Current password", "ಪ್ರಸ್ತುತ ಪಾಸ್‌ವರ್ಡ್"), type="password", max_chars=128)
+        new_pw = st.text_input(tx("New password", "ಹೊಸ ಪಾಸ್‌ವರ್ಡ್"), type="password", max_chars=128)
+        confirm_pw = st.text_input(tx("Confirm new password", "ಹೊಸ ಪಾಸ್‌ವರ್ಡ್ ದೃಢಪಡಿಸಿ"), type="password", max_chars=128)
+        change_pw = st.form_submit_button(tx("Update password", "ಪಾಸ್‌ವರ್ಡ್ ನವೀಕರಿಸಿ"))
+    if change_pw:
+        if new_pw != confirm_pw:
+            st.error(tx("New passwords do not match.", "ಹೊಸ ಪಾಸ್‌ವರ್ಡ್‌ಗಳು ಹೊಂದಾಣಿಕೆಯಾಗುತ್ತಿಲ್ಲ."))
+        elif len(new_pw) < 8 or not re.search(r"[A-Za-z]", new_pw) or not re.search(r"\d", new_pw):
+            st.error(tx("Use at least 8 characters, including a letter and a number.", "ಕನಿಷ್ಠ 8 ಅಕ್ಷರಗಳು, ಒಂದು ಅಕ್ಷರ ಮತ್ತು ಒಂದು ಸಂಖ್ಯೆಯನ್ನು ಬಳಸಿ."))
+        elif not core.update_user_password(user["id"], current_pw, new_pw):
+            st.error(tx("Current password is incorrect.", "ಪ್ರಸ್ತುತ ಪಾಸ್‌ವರ್ಡ್ ತಪ್ಪಾಗಿದೆ."))
+        else:
+            st.success(tx("Password updated.", "ಪಾಸ್‌ವರ್ಡ್ ನವೀಕರಿಸಲಾಗಿದೆ."))
 
 
 def main():
@@ -1062,12 +1175,13 @@ def main():
         st.session_state.advisor_interaction_id = None
 
     user = st.session_state.user
-    if user:
+    if user and not user.get("is_demo"):
         refreshed = get_user_by_id(user["id"])
         if not refreshed:
             st.session_state.user = None
             user = None
         else:
+            refreshed["is_demo"] = False
             st.session_state.user = refreshed
             user = refreshed
     if not user:
@@ -1105,7 +1219,7 @@ def main():
     if page == "Home":
         page_home(user)
     elif page == "Scan":
-        page_scan()
+        page_scan(user)
     elif page == "Field Advisor":
         page_advisor()
     elif page == "Crops":

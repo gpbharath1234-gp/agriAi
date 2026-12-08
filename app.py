@@ -1,19 +1,25 @@
-import base64, io, os, re, json, time, secrets, sqlite3
-from datetime import date
+"""Flask entry point for AgriAI (Render deployment)."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import time
 from collections import defaultdict
+from datetime import date
 
 import numpy as np
-from PIL import Image
-import tensorflow as tf
-from flask import Flask, request, jsonify, session, redirect, Response
-from werkzeug.security import generate_password_hash, check_password_hash
-from google import genai
+from flask import Flask, Response, jsonify, redirect, request, session
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+import core
+import gemini_features
+
+BASE = core.BASE
 PRODUCTION = os.environ.get("PRODUCTION") == "1"
-IMG = 224
-EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}\.[^@\s]{2,}$")
+IMG = core.IMG
+EMAIL_RE = core.EMAIL_RE
 WINDOW_SECONDS, MAX_FAILS = 900, 8
+CROP_NAMES = core.CROP_NAMES
 
 SECRET = os.environ.get("SECRET_KEY")
 if PRODUCTION and not SECRET:
@@ -30,81 +36,47 @@ app.config.update(
     MAX_CONTENT_LENGTH=5 * 1024 * 1024,
 )
 
-DB_PATH = os.environ.get("CROPGUARD_DB", os.path.join(BASE, "users.db"))
+core.init_db()
+model, labels = core.load_crop_model_and_labels()
 
-def get_db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-conn = get_db()
-conn.execute("""CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY,
-    email TEXT UNIQUE NOT NULL,
-    name TEXT NOT NULL,
-    pw_hash TEXT NOT NULL,
-    created TEXT DEFAULT CURRENT_TIMESTAMP)""")
-conn.execute("""CREATE TABLE IF NOT EXISTS market_rates (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    data TEXT NOT NULL)""")
-conn.commit()
-conn.close()
-
-# Render's free instance has very limited CPU and memory. Keep TensorFlow's
-# thread pools small so inference does not compete with Flask's worker threads.
-tf.config.threading.set_intra_op_parallelism_threads(1)
-tf.config.threading.set_inter_op_parallelism_threads(1)
-model = tf.keras.models.load_model(os.path.join(BASE, "cropguard_full.keras"))
-with open(os.path.join(BASE, "cropguard_labels.json")) as f:
-    labels = json.load(f)
-if not isinstance(labels, list) or not labels or not all(isinstance(x, str) for x in labels):
-    raise RuntimeError("cropguard_labels.json must be a non-empty JSON list of class names.")
-try:
-    output_count = int(model.output_shape[-1])
-except Exception:
-    output_count = len(labels)
-if output_count != len(labels):
-    raise RuntimeError(f"Model outputs {output_count} classes but labels file has {len(labels)} entries.")
-
-DUMMY_HASH = generate_password_hash("not-a-real-password")
 FAILS = defaultdict(list)
 EXPLAIN_CALLS = defaultdict(list)
 EXPLAIN_WINDOW_SECONDS, EXPLAIN_MAX_CALLS = 900, 8
-CROP_NAMES = {
-    "rice": "Rice", "maize": "Maize", "tomato": "Tomato",
-    "arecanut": "Arecanut", "ragi": "Ragi",
-}
+
 
 def client_ip():
     forwarded = request.headers.get("X-Forwarded-For", "")
     return forwarded.split(",")[0].strip() or request.remote_addr
+
 
 def locked(ip):
     now = time.time()
     FAILS[ip] = [t for t in FAILS[ip] if now - t < WINDOW_SECONDS]
     return len(FAILS[ip]) >= MAX_FAILS
 
+
 def current_user():
     uid = session.get("uid")
     if not uid:
         return None
-    conn = get_db()
-    row = conn.execute("SELECT id, email, name FROM users WHERE id = ?", (uid,)).fetchone()
-    conn.close()
-    return row
+    return core.get_user_by_id(uid)
+
 
 def can_update_market(user):
     admin_email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
     return bool(user and admin_email and user["email"].lower() == admin_email)
+
 
 def start_session(uid):
     session.clear()
     session.permanent = True
     session["uid"] = uid
 
+
 def read_file(name):
     with open(os.path.join(BASE, name), encoding="utf-8") as f:
         return f.read()
+
 
 LOGOUT_SNIPPET = (
     '<script>(function(){var b=document.createElement("button");b.textContent="Log out";'
@@ -113,6 +85,7 @@ LOGOUT_SNIPPET = (
     'b.onclick=function(){fetch("/api/logout",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})'
     '.then(function(){location.href="/login"})};document.querySelector(".top").appendChild(b)})();</script>'
 )
+
 
 @app.after_request
 def security_headers(resp):
@@ -128,6 +101,7 @@ def security_headers(resp):
         resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return resp
 
+
 @app.route("/")
 def home():
     if not current_user():
@@ -135,11 +109,13 @@ def home():
     html = read_file("CropGuard_v4.html").replace("</body>", LOGOUT_SNIPPET + "</body>", 1)
     return Response(html, mimetype="text/html")
 
+
 @app.route("/login")
 def login_page():
     if current_user():
         return redirect("/")
     return Response(read_file("login.html"), mimetype="text/html")
+
 
 @app.route("/api/register", methods=["POST"])
 def register():
@@ -158,19 +134,14 @@ def register():
     if not (any(c.isalpha() for c in pw) and any(c.isdigit() for c in pw)):
         return jsonify(error="Use at least one letter and one number in your password."), 400
 
-    conn = get_db()
     try:
-        cur = conn.execute("INSERT INTO users (email, name, pw_hash) VALUES (?, ?, ?)",
-                           (email, name, generate_password_hash(pw)))
-        conn.commit()
-        uid = cur.lastrowid
-    except sqlite3.IntegrityError:
+        user = core.create_user(email, name, pw)
+    except core.DuplicateEmailError:
         return jsonify(error="An account with this email already exists. Try signing in."), 409
-    finally:
-        conn.close()
 
-    start_session(uid)
+    start_session(user["id"])
     return jsonify(ok=True, name=name)
+
 
 @app.route("/api/login", methods=["POST"])
 def login():
@@ -184,29 +155,27 @@ def login():
     email = (body.get("email") or "").strip().lower()[:120]
     pw = body.get("password") or ""
 
-    conn = get_db()
-    row = conn.execute("SELECT id, name, pw_hash FROM users WHERE email = ?", (email,)).fetchone()
-    conn.close()
-
-    if row is None:
-        check_password_hash(DUMMY_HASH, pw)  # same work as a real check, so timing doesn't reveal accounts
-    if row is None or not check_password_hash(row["pw_hash"], pw):
+    user = core.authenticate_user(email, pw)
+    if not user:
         FAILS[ip].append(time.time())
         return jsonify(error="Email or password is incorrect."), 401
 
     FAILS.pop(ip, None)
-    start_session(row["id"])
-    return jsonify(ok=True, name=row["name"])
+    start_session(user["id"])
+    return jsonify(ok=True, name=user["name"])
+
 
 @app.route("/api/logout", methods=["POST"])
 def logout():
     session.clear()
     return jsonify(ok=True)
 
+
 @app.route("/api/me")
 def me():
     user = current_user()
     return jsonify(user=None if not user else {"name": user["name"], "email": user["email"]})
+
 
 @app.route("/api/market-rates", methods=["GET", "POST", "DELETE"])
 def market_rates():
@@ -215,59 +184,42 @@ def market_rates():
         return jsonify(error="Please sign in."), 401
 
     if request.method == "GET":
-        conn = get_db()
-        row = conn.execute("SELECT data FROM market_rates WHERE id = 1").fetchone()
-        conn.close()
-        data = json.loads(row["data"]) if row else None
+        data = core.get_market_rates_record()
         return jsonify(rates=data, can_update=can_update_market(user))
 
     if not can_update_market(user):
         return jsonify(error="Only the project owner can update market rates."), 403
 
-    conn = get_db()
     if request.method == "DELETE":
-        conn.execute("DELETE FROM market_rates WHERE id = 1")
-        conn.commit()
-        conn.close()
+        core.reset_market_rates_record()
         return jsonify(ok=True)
 
     if not request.is_json:
-        conn.close()
         return jsonify(error="Bad request."), 415
     body = request.get_json(silent=True) or {}
     prices = body.get("prices")
-    allowed_crops = {"rice", "maize", "tomato", "arecanut", "ragi"}
+    allowed_crops = set(CROP_NAMES)
     if not isinstance(prices, dict) or set(prices) != allowed_crops:
-        conn.close()
         return jsonify(error="Enter a rate for each listed crop."), 400
     try:
         clean_prices = {key: float(value) for key, value in prices.items()}
     except (TypeError, ValueError):
-        conn.close()
         return jsonify(error="Rates must be valid numbers."), 400
     if any(not np.isfinite(value) or value < 0 or value > 10000000 for value in clean_prices.values()):
-        conn.close()
         return jsonify(error="Rates must be between 0 and 10,000,000."), 400
     rate_date = body.get("date", "")
     source = body.get("source", "")
     try:
         date.fromisoformat(rate_date)
     except (TypeError, ValueError):
-        conn.close()
         return jsonify(error="Choose a valid rate date."), 400
     if not isinstance(source, str) or len(source.strip()) > 120:
-        conn.close()
         return jsonify(error="The source must be 120 characters or fewer."), 400
 
     data = {"prices": clean_prices, "date": rate_date, "source": source.strip()}
-    conn.execute(
-        "INSERT INTO market_rates (id, data) VALUES (1, ?) "
-        "ON CONFLICT(id) DO UPDATE SET data = excluded.data",
-        (json.dumps(data),),
-    )
-    conn.commit()
-    conn.close()
+    core.save_market_rates_record(data)
     return jsonify(ok=True, rates=data)
+
 
 @app.route("/predict", methods=["POST"])
 def predict():
@@ -280,52 +232,26 @@ def predict():
     if file is None:
         return jsonify(error="No photo uploaded."), 400
     raw = file.read()
-    try:
-        Image.open(io.BytesIO(raw)).verify()  # rejects files that are not real images
-        image = Image.open(io.BytesIO(raw)).convert("RGB")
-    except Exception:
-        return jsonify(error="That file is not a valid image."), 400
+    result = core.run_crop_model(raw, crop_key)
+    if "error" in result:
+        stage = result.get("stage")
+        if stage == "crop_identification":
+            return jsonify(error=result["error"], stage=stage), 422
+        if stage == "crop_validation":
+            return jsonify(
+                error=result["error"],
+                stage=stage,
+                detected_crop=result["detected_crop"],
+                crop_confidence=result["crop_confidence"],
+            ), 409
+        status = 400 if "valid image" in result["error"] or "5 MB" in result["error"] else 500
+        return jsonify(error=result["error"]), status
 
-    # The disease model's class scores identify the crop automatically.
-    img = image.resize((IMG, IMG))
-    x = np.expand_dims(np.asarray(img, dtype=np.float32), 0)
-    try:
-        # Calling the model directly avoids the tf.data adapter overhead of
-        # model.predict(), which is costly on small hosted instances.
-        probs = np.asarray(model(x, training=False)[0], dtype=np.float64)
-    except Exception:
-        app.logger.exception("Crop disease prediction failed")
-        return jsonify(error="The server could not analyze this photo. Please try again later."), 500
-    if probs.ndim != 1 or len(probs) != len(labels) or not np.all(np.isfinite(probs)):
-        return jsonify(error="The model output does not match the configured disease labels."), 500
-    # Identify a supported crop by aggregating the model's class probabilities
-    # by crop prefix, then only return disease classes for that crop.
-    crop_scores = {
-        key: float(sum(probs[i] for i, label in enumerate(labels) if label.startswith(key + "_")))
-        for key in CROP_NAMES
-    }
-    detected_crop = max(crop_scores, key=crop_scores.get)
-    crop_confidence = crop_scores[detected_crop]
-    if crop_confidence < 0.35:
-        return jsonify(
-            error="The supported crop could not be identified clearly. Try a close, well-lit photo of rice, maize, tomato, arecanut, or ragi.",
-            stage="crop_identification",
-        ), 422
-    if crop_key != "auto" and detected_crop != crop_key:
-        return jsonify(
-            error=f"The photo looks more like {CROP_NAMES[detected_crop]} than {CROP_NAMES[crop_key]}. Check the crop selection and try again.",
-            stage="crop_validation",
-            detected_crop=detected_crop,
-            crop_confidence=round(crop_confidence, 3),
-        ), 409
-    crop_indices = [i for i, label in enumerate(labels) if label.startswith(detected_crop + "_")]
-    top = sorted(crop_indices, key=lambda i: probs[i], reverse=True)[:3]
-    if not top:
-        return jsonify(error="No disease labels are configured for this crop."), 500
     return jsonify(
-        crop_identification={"crop": detected_crop, "confidence": round(crop_confidence, 3)},
-        results=[{"label": labels[i], "confidence": round(float(probs[i]), 3)} for i in top],
+        crop_identification={"crop": result["crop"], "confidence": round(result["crop_confidence"], 3)},
+        results=[{"label": item["label"], "confidence": round(item["confidence"], 3)} for item in result["results"]],
     )
+
 
 @app.route("/api/explain", methods=["POST"])
 def explain_scan():
@@ -359,50 +285,27 @@ def explain_scan():
     if photo is None:
         return jsonify(error="Choose a crop photo before requesting an explanation."), 400
     raw = photo.read()
-    try:
-        Image.open(io.BytesIO(raw)).verify()
-        image = Image.open(io.BytesIO(raw)).convert("RGB")
-        image.thumbnail((768, 768))
-        image_buffer = io.BytesIO()
-        image.save(image_buffer, format="JPEG", quality=82, optimize=True)
-    except Exception:
-        return jsonify(error="That file is not a valid image."), 400
-
-    language = "Kannada" if body.get("language") == "kn" else "English"
-    prompt = (
-        "You are AgriAI, a careful agricultural education assistant. Look at the attached crop photo and explain this screening result "
-        f"in {language}, using short, simple sentences. Crop: {CROP_NAMES[crop_key]}. "
-        f"Model result: {label}. Model confidence: {round(float(confidence) * 100)}%. "
-        "Briefly say whether visible signs in the photo seem consistent with the model result. "
-        "Treat this as screening, not a confirmed diagnosis. Give a brief plain-language meaning, "
-        "two safe non-chemical checks or care steps, and when to consult a local agricultural officer. "
-        "Do not name pesticides or fungicides, give chemical doses, or invent weather, location, or causes. "
-        "Keep the answer under 70 words."
-    )
 
     try:
-        client = genai.Client(api_key=api_key)
-        result = client.interactions.create(
-            model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
-            input=[
-                {"type": "text", "text": prompt},
-                {
-                    "type": "image",
-                    "data": base64.b64encode(image_buffer.getvalue()).decode("ascii"),
-                    "mime_type": "image/jpeg",
-                },
-            ],
-            generation_config={"thinking_level": "low"},
+        report = gemini_features.diagnose_crop_photo(
+            api_key,
+            raw,
+            crop_name=CROP_NAMES[crop_key],
+            scan_label=label,
+            scan_confidence=confidence,
+            model_name=os.environ.get("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
         )
-        explanation = (result.output_text or "").strip()
-        if not explanation:
-            return jsonify(error="The AI could not create an explanation. Please try again."), 502
     except Exception:
         app.logger.exception("AI scan explanation request failed")
         return jsonify(error="The AI explanation service is unavailable. Please try again later."), 502
 
     EXPLAIN_CALLS[user_id].append(now)
-    return jsonify(explanation=explanation)
+    is_kn = body.get("language") == "kn"
+    summary = report.summary_kn if is_kn else report.summary_en
+    steps = report.safe_next_steps_kn if is_kn else report.safe_next_steps_en
+    explanation = " ".join([summary, *steps]).strip()
+    return jsonify(explanation=explanation, report=report.model_dump())
+
 
 if __name__ == "__main__":
     app.run(port=int(os.environ.get("PORT", 5001)))

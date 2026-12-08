@@ -1,9 +1,12 @@
 # AgriAI – Smart Agriculture Project
 
 ## Contents
-- `app.py`: Flask backend, SQLite registration/login, protected dashboard, `/predict` endpoint and optional AI scan explanations.
-- `streamlit_app.py`: Streamlit version with a responsive, Figma-inspired AgriAI landing page and sign-in, crop scanning, calibrated photo triage, bilingual AI diagnosis, voice-enabled Field Advisor, crop information, live & shared market rates, calculators, learning/support, and settings pages. Settings includes the app language and profile name. It reuses the existing model and image checks from `app.py`.
+- `core.py`: Shared persistence layer (PostgreSQL via `DATABASE_URL` or local SQLite fallback), authentication/password helpers, scan history storage, and cached Keras model inference.
+- `app.py`: Flask backend, registration/login, protected dashboard, `/predict` endpoint, and structured `/api/explain` endpoint backed by `core.py` and `gemini_features.py`.
+- `streamlit_app.py`: Streamlit version with a bilingual (`English` + `ಕನ್ನಡ`) landing page, live demo mode, sign-in/account creation, non-plant guardrail & crop scanning, persistent scan history, calibrated photo triage, bilingual AI diagnosis, voice-enabled Field Advisor, crop information, live & shared market rates, calculators, learning/support, and password/profile settings.
 - `gemini_features.py`: Gemini API integrations using the `google-genai` Interactions and Decisions APIs (`gemini-4-hydrogen`, `gemini-decision-1`, `gemini-3.5-transcribe`, `gemini-3.8-flash-tts`, and `google_search` grounding).
+- `eval_pipeline.py`: Benchmark CLI script for evaluating crop/disease accuracy and non-crop rejection rate on labeled image folders.
+- `.github/workflows/ci.yml`: GitHub Actions CI compiling Python modules and running unit tests in `tests/`.
 - `static/images/`: locally hosted, optimized Figma photo assets used by the Streamlit design.
 - `login.html`: sign-in and registration page for the existing Flask deployment.
 - `CropGuard_v4.html`: upgraded AgriAI dashboard (five crops, scan flow, calculators, library, alerts, location and support panels).
@@ -40,7 +43,7 @@ Create an account from the sign-in screen on first use. For local Gemini scan ex
 3. In advanced settings, keep Python 3.12 and add `ADMIN_EMAIL` under Secrets. Add `GEMINI_API_KEY` there too if you want scan explanations. Never put API keys in GitHub.
 4. Keep the Render deployment running until the Streamlit version has been checked.
 
-The Streamlit app uses the same local SQLite schema, but its database file is separate from Render's database. Community Cloud does not guarantee local file persistence, so account and market-rate data can be lost after a restart or rebuild. Use a persistent external database before relying on these records long term. Existing Render accounts are not copied automatically.
+The app automatically uses **PostgreSQL** (`users`, `market_rates`, and `scan_history` tables) when `DATABASE_URL` (or `POSTGRES_URL`) is set in Streamlit Secrets or environment variables (e.g., Supabase or Neon), and falls back to local SQLite (`users.db`) when unset. Community Cloud does not guarantee local file persistence, so configure `DATABASE_URL` for long-term account, market-rate, and scan-history storage. Existing Render accounts are not copied automatically.
 
 If TensorFlow installation fails on Apple Silicon, use a supported TensorFlow build for your Python/macOS version (often `tensorflow` rather than `tensorflow-cpu`) and update requirements accordingly.
 
