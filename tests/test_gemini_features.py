@@ -210,12 +210,80 @@ class GeminiFeaturesTestCase(unittest.TestCase):
             )
 
         kwargs = mock_client.interactions.create.call_args.kwargs
-        self.assertEqual(kwargs["model"], "gemini-4-hydrogen")
+        self.assertEqual(kwargs["model"], "gemini-3.5-flash-lite")
+        self.assertEqual(kwargs["generation_config"]["thinking_level"], "minimal")
         self.assertEqual(kwargs["previous_interaction_id"], "int_turn_1")
         self.assertEqual(kwargs["tools"], [{"type": "google_search"}])
         self.assertEqual(res["interaction_id"], "int_turn_2")
         self.assertEqual(len(res["citations"]), 1)
         self.assertEqual(res["search_queries"], ["Shivamogga APMC arecanut rate today"])
+
+    def test_should_use_google_search_and_streaming_advisor(self):
+        self.assertTrue(gemini_features.should_use_google_search("Today's tomato mandi price in Mysuru"))
+        self.assertFalse(gemini_features.should_use_google_search("How far apart should I plant ragi?"))
+
+        stream_events = [
+            SimpleNamespace(event_type="interaction.created", interaction=SimpleNamespace(id="int_stream_1")),
+            SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(type="text", text="Plant rows ")),
+            SimpleNamespace(event_type="step.delta", delta=SimpleNamespace(type="text", text="25 cm apart.")),
+            SimpleNamespace(event_type="interaction.completed"),
+        ]
+        mock_client = MagicMock()
+        mock_client.interactions.create.return_value = iter(stream_events)
+        meta = {}
+        with patch.object(gemini_features, "make_client", return_value=mock_client):
+            chunks = list(
+                gemini_features.stream_field_advisor(
+                    "test-key",
+                    "How far apart should I plant ragi?",
+                    language="English",
+                    meta_out=meta,
+                )
+            )
+        self.assertEqual("".join(chunks), "Plant rows 25 cm apart.")
+        self.assertEqual(meta["interaction_id"], "int_stream_1")
+        self.assertFalse(meta["used_search"])
+        create_kwargs = mock_client.interactions.create.call_args.kwargs
+        self.assertTrue(create_kwargs["stream"])
+        self.assertNotIn("tools", create_kwargs)
+
+    def test_diagnose_crop_fast_and_translate_on_demand(self):
+        fast_payload = {
+            "consistent_with_scan": True,
+            "summary": "Spots align with early blight.",
+            "visible_signs": ["Dark concentric spots"],
+            "safe_next_steps": ["Remove affected lower leaves"],
+            "escalation_guidance": "Ask local KVK if spreading.",
+        }
+        kn_payload = {
+            "consistent_with_scan": True,
+            "summary": "ಮಚ್ಚೆಗಳು ಆರಂಭಿಕ ಅಂಗಮಾರಿಗೆ ಹೊಂದುತ್ತವೆ.",
+            "visible_signs": ["ಕಪ್ಪು ವೃತ್ತಾಕಾರದ ಮಚ್ಚೆಗಳು"],
+            "safe_next_steps": ["ಹಾನಿಗೊಂಡ ಕೆಳ ಎಲೆಗಳನ್ನು ತೆಗೆಯಿರಿ"],
+            "escalation_guidance": "ಹರಡಿದರೆ ಸ್ಥಳೀಯ KVK ಸಂಪರ್ಕಿಸಿ.",
+        }
+        mock_client = MagicMock()
+        mock_client.interactions.create.side_effect = [
+            SimpleNamespace(output_text=json.dumps(fast_payload)),
+            SimpleNamespace(output_text=json.dumps(kn_payload)),
+        ]
+        with patch.object(gemini_features, "make_client", return_value=mock_client):
+            report = gemini_features.diagnose_crop_fast(
+                "test-key",
+                _make_sample_png_bytes(),
+                crop_name="Tomato",
+                scan_label="tomato_early_blight",
+                scan_confidence=0.86,
+                language="English",
+            )
+            self.assertEqual(report["summary_en"], "Spots align with early blight.")
+            self.assertEqual(report["summary_kn"], "")
+
+            translated = gemini_features.translate_diagnosis_fields(
+                "test-key", report, to_language="ಕನ್ನಡ"
+            )
+            self.assertEqual(translated["summary_kn"], kn_payload["summary"])
+            self.assertEqual(translated["summary_en"], "Spots align with early blight.")
 
 
 if __name__ == "__main__":

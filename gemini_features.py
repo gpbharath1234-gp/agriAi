@@ -19,10 +19,36 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 DEFAULT_MODEL = "gemini-4-hydrogen"
+FAST_MODEL = "gemini-3.5-flash-lite"
 DECISION_MODEL = "gemini-decision-1"
 TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
 TTS_MODEL = "gemini-3.8-flash-tts"
 DEPRECATED_MODEL_PREFIXES = ("gemini-1.5-", "gemini-2.0-", "gemini-2.5-")
+LIVE_SEARCH_KEYWORDS = (
+    "price", "rate", "mandi", "apmc", "market", "weather", "rain", "forecast",
+    "today", "latest", "current", "recent", "alert", "news", "scheme", "subsidy", "msp",
+    "2025", "2026", "ದರ", "ಬೆಲೆ", "ಮಾರುಕಟ್ಟೆ", "ಹವಾಮಾನ", "ಮಳೆ", "ಇಂದು", "ಎಚ್ಚರಿಕೆ",
+)
+
+
+class SingleLanguageDiagnosisReport(BaseModel):
+    """Compact single-language screening report for low-latency UI responses."""
+
+    consistent_with_scan: bool = Field(
+        description="Whether visible signs in the photo align with the supplied screening label."
+    )
+    summary: str = Field(
+        description="Plain-language screening summary (2 short sentences)."
+    )
+    visible_signs: list[str] = Field(
+        description="2-3 concise visual observations from the photo."
+    )
+    safe_next_steps: list[str] = Field(
+        description="2-3 safe, non-chemical field checks or care steps."
+    )
+    escalation_guidance: str = Field(
+        description="One concise sentence on when to consult a local KVK or agriculture officer."
+    )
 
 
 class CropDiagnosisReport(BaseModel):
@@ -57,12 +83,27 @@ class CropDiagnosisReport(BaseModel):
     )
 
 
-def resolve_model(model_name: str | None = None) -> str:
+def resolve_model(model_name: str | None = None, *, default: str = DEFAULT_MODEL) -> str:
     """Return an active Gemini model ID, replacing deprecated model names."""
     candidate = (model_name or "").strip()
     if not candidate or candidate.startswith(DEPRECATED_MODEL_PREFIXES):
-        return DEFAULT_MODEL
+        return default
     return candidate
+
+
+def fast_generation_config(model_name: str, *, max_output_tokens: int | None = None) -> dict[str, Any]:
+    """Select the lowest-latency supported thinking level for the target model."""
+    level = "low" if model_name.startswith("gemini-4-") else "minimal"
+    config: dict[str, Any] = {"thinking_level": level}
+    if max_output_tokens is not None:
+        config["max_output_tokens"] = max_output_tokens
+    return config
+
+
+def should_use_google_search(question: str) -> bool:
+    """Return True when a question likely needs live web/market/weather grounding."""
+    lowered = (question or "").lower()
+    return any(keyword in lowered for keyword in LIVE_SEARCH_KEYWORDS)
 
 
 def make_client(api_key: str, *, api_version: str | None = None) -> genai.Client:
@@ -74,12 +115,12 @@ def make_client(api_key: str, *, api_version: str | None = None) -> genai.Client
     return genai.Client(api_key=api_key.strip())
 
 
-def prepare_jpeg_bytes(photo_bytes: bytes, max_size: int = 768) -> bytes:
+def prepare_jpeg_bytes(photo_bytes: bytes, max_size: int = 512, quality: int = 75) -> bytes:
     """Validate and resize an uploaded image to a compact JPEG payload."""
     image = Image.open(io.BytesIO(photo_bytes)).convert("RGB")
     image.thumbnail((max_size, max_size))
     buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=82, optimize=True)
+    image.save(buffer, format="JPEG", quality=quality, optimize=True)
     return buffer.getvalue()
 
 
@@ -203,9 +244,10 @@ def _run_structured_diagnosis(
 ) -> CropDiagnosisReport:
     jpeg_bytes = prepare_jpeg_bytes(photo_bytes)
     image_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+    resolved = resolve_model(model_name)
     client = make_client(api_key)
     response = client.interactions.create(
-        model=resolve_model(model_name),
+        model=resolved,
         input=[
             {"type": "text", "text": prompt},
             {"type": "image", "data": image_b64, "mime_type": "image/jpeg"},
@@ -215,12 +257,117 @@ def _run_structured_diagnosis(
             "mime_type": "application/json",
             "schema": CropDiagnosisReport.model_json_schema(),
         },
-        generation_config={"thinking_level": "low"},
+        generation_config=fast_generation_config(resolved, max_output_tokens=700),
     )
     raw_json = (_attr(response, "output_text", "") or "").strip()
     if not raw_json:
         raise ValueError("Empty structured diagnosis response from Gemini.")
     return CropDiagnosisReport.model_validate_json(raw_json)
+
+
+def diagnose_crop_fast(
+    api_key: str,
+    photo_bytes: bytes,
+    *,
+    crop_name: str | None = None,
+    scan_label: str | None = None,
+    scan_confidence: float | None = None,
+    language: str = "English",
+    notes: str = "",
+    triage: dict[str, Any] | None = None,
+    model_name: str | None = None,
+    extended: bool = False,
+) -> dict[str, Any]:
+    """Generate a low-latency single-language structured screening report."""
+    target_lang = "Kannada (ಕನ್ನಡ)" if language == "ಕನ್ನಡ" else "English"
+    context = _format_triage_and_notes(triage, notes)
+    if extended:
+        subject = "Identify the visible crop if recognizable and screen visible leaf/stem/fruit symptoms."
+    else:
+        conf_pct = round(float(scan_confidence or 0.0) * 100)
+        subject = f"Crop: {crop_name}. Screening model label: {scan_label} (confidence {conf_pct}%)."
+
+    prompt = (
+        f"You are AgriAI. Respond ONLY in {target_lang} with short, farmer-friendly wording. "
+        f"{subject} {context}"
+        "Treat this strictly as preliminary screening, not a confirmed diagnosis. "
+        "Do not prescribe specific chemical pesticides, fungicides, or doses."
+    )
+    jpeg_bytes = prepare_jpeg_bytes(photo_bytes, max_size=512, quality=75)
+    image_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+    resolved = resolve_model(model_name, default=FAST_MODEL)
+    client = make_client(api_key)
+    response = client.interactions.create(
+        model=resolved,
+        input=[
+            {"type": "text", "text": prompt},
+            {"type": "image", "data": image_b64, "mime_type": "image/jpeg"},
+        ],
+        response_format={
+            "type": "text",
+            "mime_type": "application/json",
+            "schema": SingleLanguageDiagnosisReport.model_json_schema(),
+        },
+        generation_config=fast_generation_config(resolved, max_output_tokens=450),
+    )
+    raw_json = (_attr(response, "output_text", "") or "").strip()
+    if not raw_json:
+        raise ValueError("Empty structured diagnosis response from Gemini.")
+    single = SingleLanguageDiagnosisReport.model_validate_json(raw_json)
+    is_kn = language == "ಕನ್ನಡ"
+    return {
+        "consistent_with_scan": single.consistent_with_scan,
+        "summary_en": "" if is_kn else single.summary,
+        "summary_kn": single.summary if is_kn else "",
+        "visible_signs_en": [] if is_kn else single.visible_signs,
+        "visible_signs_kn": single.visible_signs if is_kn else [],
+        "safe_next_steps_en": [] if is_kn else single.safe_next_steps,
+        "safe_next_steps_kn": single.safe_next_steps if is_kn else [],
+        "escalation_guidance_en": "" if is_kn else single.escalation_guidance,
+        "escalation_guidance_kn": single.escalation_guidance if is_kn else "",
+    }
+
+
+def translate_diagnosis_fields(
+    api_key: str,
+    report_dict: dict[str, Any],
+    *,
+    to_language: str,
+    model_name: str | None = None,
+) -> dict[str, Any]:
+    """Translate an existing diagnosis dict into the secondary language on demand."""
+    from_kn = to_language != "ಕನ್ನಡ"
+    src = {
+        "consistent_with_scan": bool(report_dict.get("consistent_with_scan", True)),
+        "summary": report_dict.get("summary_kn" if from_kn else "summary_en", ""),
+        "visible_signs": report_dict.get("visible_signs_kn" if from_kn else "visible_signs_en", []),
+        "safe_next_steps": report_dict.get("safe_next_steps_kn" if from_kn else "safe_next_steps_en", []),
+        "escalation_guidance": report_dict.get("escalation_guidance_kn" if from_kn else "escalation_guidance_en", ""),
+    }
+    target_label = "natural Kannada (ಕನ್ನಡ)" if to_language == "ಕನ್ನಡ" else "plain English"
+    resolved = resolve_model(model_name, default=FAST_MODEL)
+    client = make_client(api_key)
+    response = client.interactions.create(
+        model=resolved,
+        input=f"Translate this agricultural screening JSON accurately into {target_label}:\n{src}",
+        response_format={
+            "type": "text",
+            "mime_type": "application/json",
+            "schema": SingleLanguageDiagnosisReport.model_json_schema(),
+        },
+        generation_config=fast_generation_config(resolved, max_output_tokens=450),
+    )
+    raw_json = (_attr(response, "output_text", "") or "").strip()
+    if not raw_json:
+        raise ValueError("Empty translation response from Gemini.")
+    translated = SingleLanguageDiagnosisReport.model_validate_json(raw_json)
+    updated = dict(report_dict)
+    suffix = "kn" if to_language == "ಕನ್ನಡ" else "en"
+    updated[f"summary_{suffix}"] = translated.summary
+    updated[f"visible_signs_{suffix}"] = translated.visible_signs
+    updated[f"safe_next_steps_{suffix}"] = translated.safe_next_steps
+    updated[f"escalation_guidance_{suffix}"] = translated.escalation_guidance
+    return updated
 
 
 def diagnose_crop_photo(
@@ -376,6 +523,52 @@ def _extract_grounding_metadata(interaction: Any) -> tuple[list[dict[str, str]],
     return citations, queries
 
 
+def _build_advisor_kwargs(
+    question: str,
+    *,
+    language: str,
+    location: str,
+    crop: str,
+    previous_interaction_id: str | None,
+    model_name: str | None,
+    use_search: bool | None,
+    stream: bool,
+) -> tuple[dict[str, Any], bool]:
+    clean_question = (question or "").strip()
+    if not clean_question:
+        raise ValueError("Please enter or record a question.")
+
+    target_lang = "Kannada (ಕನ್ನಡ)" if language == "ಕನ್ನಡ" else "English"
+    resolved = resolve_model(model_name, default=FAST_MODEL)
+    enable_search = should_use_google_search(clean_question) if use_search is None else bool(use_search)
+
+    system_instruction = (
+        "You are AgriAI Field Advisor, a practical agricultural assistant for growers. "
+        f"Respond clearly in {target_lang} using short bullet points (keep answers concise and actionable). "
+        "Cite uncertainty when local market rates vary, and remind growers to verify chemical treatments with a local KVK or agricultural officer."
+    )
+    context_bits = []
+    if crop and crop != "All":
+        context_bits.append(f"Crop focus: {crop}")
+    if location.strip():
+        context_bits.append(f"Region/Market: {location.strip()}")
+    prompt = f"[{'; '.join(context_bits)}]\n{clean_question}" if context_bits else clean_question
+
+    kwargs: dict[str, Any] = {
+        "model": resolved,
+        "input": prompt,
+        "system_instruction": system_instruction,
+        "generation_config": fast_generation_config(resolved, max_output_tokens=650),
+    }
+    if enable_search:
+        kwargs["tools"] = [{"type": "google_search"}]
+    if previous_interaction_id:
+        kwargs["previous_interaction_id"] = previous_interaction_id
+    if stream:
+        kwargs["stream"] = True
+    return kwargs, enable_search
+
+
 def ask_field_advisor(
     api_key: str,
     question: str,
@@ -385,38 +578,20 @@ def ask_field_advisor(
     crop: str = "",
     previous_interaction_id: str | None = None,
     model_name: str | None = None,
+    use_search: bool | None = None,
 ) -> dict[str, Any]:
-    """Query the stateful, Google Search-grounded AgriAI advisor."""
-    clean_question = (question or "").strip()
-    if not clean_question:
-        raise ValueError("Please enter or record a question.")
-
-    target_lang = "Kannada (ಕನ್ನಡ)" if language == "ಕನ್ನಡ" else "English"
-    system_instruction = (
-        "You are AgriAI Field Advisor, a practical agricultural assistant for growers. "
-        f"Respond clearly in {target_lang} using concise, farmer-friendly formatting. "
-        "Use Google Search whenever asked about current mandi/APMC prices, seasonal weather advisories, "
-        "government schemes, or regional pest alerts. Always cite uncertainty when local market rates vary, "
-        "and remind growers to verify chemical treatments with a local Krishi Vigyan Kendra (KVK) or agricultural officer."
+    """Query the stateful, fast AgriAI advisor (with auto or forced Google Search)."""
+    kwargs, enable_search = _build_advisor_kwargs(
+        question,
+        language=language,
+        location=location,
+        crop=crop,
+        previous_interaction_id=previous_interaction_id,
+        model_name=model_name,
+        use_search=use_search,
+        stream=False,
     )
-
-    context_bits = []
-    if crop and crop != "All":
-        context_bits.append(f"Crop focus: {crop}")
-    if location.strip():
-        context_bits.append(f"Region/Market: {location.strip()}")
-    prompt = f"[{'; '.join(context_bits)}]\n{clean_question}" if context_bits else clean_question
-
     client = make_client(api_key)
-    kwargs: dict[str, Any] = {
-        "model": resolve_model(model_name),
-        "input": prompt,
-        "system_instruction": system_instruction,
-        "tools": [{"type": "google_search"}],
-    }
-    if previous_interaction_id:
-        kwargs["previous_interaction_id"] = previous_interaction_id
-
     response = client.interactions.create(**kwargs)
     text = (_attr(response, "output_text", "") or "").strip()
     if not text:
@@ -427,4 +602,77 @@ def ask_field_advisor(
         "interaction_id": _attr(response, "id", None),
         "citations": citations,
         "search_queries": queries,
+        "used_search": enable_search,
     }
+
+
+def stream_field_advisor(
+    api_key: str,
+    question: str,
+    *,
+    language: str = "English",
+    location: str = "",
+    crop: str = "",
+    previous_interaction_id: str | None = None,
+    model_name: str | None = None,
+    use_search: bool | None = None,
+    meta_out: dict[str, Any] | None = None,
+):
+    """Stream text chunks from AgriAI Field Advisor and populate meta_out on completion."""
+    kwargs, enable_search = _build_advisor_kwargs(
+        question,
+        language=language,
+        location=location,
+        crop=crop,
+        previous_interaction_id=previous_interaction_id,
+        model_name=model_name,
+        use_search=use_search,
+        stream=True,
+    )
+    client = make_client(api_key)
+    stream = client.interactions.create(**kwargs)
+
+    interaction_id = None
+    used_google_search_step = False
+    queries: list[str] = []
+    full_chunks: list[str] = []
+
+    for event in stream:
+        ev_type = _attr(event, "event_type", "")
+        if ev_type == "interaction.created":
+            interaction = _attr(event, "interaction", None)
+            interaction_id = _attr(interaction, "id", interaction_id)
+        elif ev_type == "step.start":
+            step = _attr(event, "step", None)
+            if _attr(step, "type", "") == "google_search_call":
+                used_google_search_step = True
+                args = _attr(step, "arguments", {}) or {}
+                for query in _attr(args, "queries", []) or []:
+                    if isinstance(query, str) and query not in queries:
+                        queries.append(query)
+        elif ev_type == "step.delta":
+            delta = _attr(event, "delta", None)
+            if _attr(delta, "type", "") == "text":
+                chunk = _attr(delta, "text", "") or ""
+                if chunk:
+                    full_chunks.append(chunk)
+                    yield chunk
+
+    citations: list[dict[str, str]] = []
+    if used_google_search_step and interaction_id:
+        try:
+            completed = client.interactions.get(interaction_id)
+            citations, fetched_queries = _extract_grounding_metadata(completed)
+            if fetched_queries:
+                queries = fetched_queries
+        except Exception:
+            pass
+
+    if meta_out is not None:
+        meta_out.update({
+            "text": "".join(full_chunks).strip(),
+            "interaction_id": interaction_id,
+            "citations": citations,
+            "search_queries": queries,
+            "used_search": enable_search,
+        })

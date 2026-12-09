@@ -560,32 +560,36 @@ def render_scan_result(result, user=None):
                     st.error(tx("Calibrated photo triage is currently unavailable.", "ಫೋಟೋ ತೀವ್ರತೆ ಪರೀಕ್ಷೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
 
     with col_diag:
-        if st.button(tx("✨ Bilingual AI diagnosis", "✨ ದ್ವಿಭಾಷಾ AI ವಿಶ್ಲೇಷಣೆ ಪಡೆಯಿರಿ"), type="primary", key="explain_scan"):
+        if st.button(tx("✨ AI diagnosis", "✨ AI ವಿಶ್ಲೇಷಣೆ ಪಡೆಯಿರಿ"), type="primary", key="explain_scan"):
             if check_gemini_rate_limit():
                 try:
-                    with st.spinner(tx("Generating structured English + ಕನ್ನಡ guidance…", "ಇಂಗ್ಲಿಷ್ ಮತ್ತು ಕನ್ನಡ ಮಾರ್ಗದರ್ಶನ ಸಿದ್ಧಪಡಿಸಲಾಗುತ್ತಿದೆ…")):
+                    active_lang = st.session_state.get("language", "English")
+                    with st.spinner(tx("Generating fast crop guidance…", "ವೇಗವಾಗಿ ಬೆಳೆ ಮಾರ್ಗದರ್ಶನ ಸಿದ್ಧಪಡಿಸಲಾಗುತ್ತಿದೆ…")):
                         if is_extended:
-                            report = gemini_features.diagnose_general_crop(
+                            diag_dict = gemini_features.diagnose_crop_fast(
                                 key,
                                 result["photo"],
+                                language=active_lang,
                                 notes=field_notes,
                                 triage=st.session_state.get("scan_triage"),
-                                model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                                model_name=setting("GEMINI_MODEL", gemini_features.FAST_MODEL),
+                                extended=True,
                             )
                         else:
                             crop_obj = CROPS[result["crop"]]
                             best_item = result["results"][0]
-                            report = gemini_features.diagnose_crop_photo(
+                            diag_dict = gemini_features.diagnose_crop_fast(
                                 key,
                                 result["photo"],
                                 crop_name=crop_obj["name"],
                                 scan_label=best_item["label"],
                                 scan_confidence=best_item["confidence"],
+                                language=active_lang,
                                 notes=field_notes,
                                 triage=st.session_state.get("scan_triage"),
-                                model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                                model_name=setting("GEMINI_MODEL", gemini_features.FAST_MODEL),
+                                extended=False,
                             )
-                    diag_dict = report.model_dump()
                     st.session_state.scan_diagnosis = diag_dict
                     st.session_state.scan_audio_bytes = None
                     _persist_scan_update(user, result, diagnosis=diag_dict, notes=field_notes)
@@ -608,10 +612,30 @@ def render_scan_result(result, user=None):
     diagnosis = st.session_state.get("scan_diagnosis")
     if diagnosis:
         is_kn = st.session_state.get("language") == "ಕನ್ನಡ"
-        primary_summary = diagnosis["summary_kn"] if is_kn else diagnosis["summary_en"]
-        primary_signs = diagnosis["visible_signs_kn"] if is_kn else diagnosis["visible_signs_en"]
-        primary_steps = diagnosis["safe_next_steps_kn"] if is_kn else diagnosis["safe_next_steps_en"]
-        primary_escalation = diagnosis["escalation_guidance_kn"] if is_kn else diagnosis["escalation_guidance_en"]
+        primary_suffix = "kn" if is_kn else "en"
+        secondary_suffix = "en" if is_kn else "kn"
+        secondary_lang = "English" if is_kn else "ಕನ್ನಡ"
+
+        # If the user switched app language after generating, translate on the fly if missing
+        if not diagnosis.get(f"summary_{primary_suffix}") and diagnosis.get(f"summary_{secondary_suffix}"):
+            if check_gemini_rate_limit():
+                try:
+                    with st.spinner(tx("Translating guidance…", "ಮಾರ್ಗದರ್ಶನ ಅನುವಾದಿಸಲಾಗುತ್ತಿದೆ…")):
+                        diagnosis = gemini_features.translate_diagnosis_fields(
+                            key,
+                            diagnosis,
+                            to_language="ಕನ್ನಡ" if is_kn else "English",
+                            model_name=setting("GEMINI_MODEL", gemini_features.FAST_MODEL),
+                        )
+                    st.session_state.scan_diagnosis = diagnosis
+                    _persist_scan_update(user, result, diagnosis=diagnosis)
+                except Exception:
+                    pass
+
+        primary_summary = diagnosis.get(f"summary_{primary_suffix}") or diagnosis.get(f"summary_{secondary_suffix}", "")
+        primary_signs = diagnosis.get(f"visible_signs_{primary_suffix}") or diagnosis.get(f"visible_signs_{secondary_suffix}", [])
+        primary_steps = diagnosis.get(f"safe_next_steps_{primary_suffix}") or diagnosis.get(f"safe_next_steps_{secondary_suffix}", [])
+        primary_escalation = diagnosis.get(f"escalation_guidance_{primary_suffix}") or diagnosis.get(f"escalation_guidance_{secondary_suffix}", "")
 
         if diagnosis.get("consistent_with_scan"):
             st.success(tx("Visual signs look consistent with the screening label.", "ಕಾಣುವ ಲಕ್ಷಣಗಳು ಪ್ರಾಥಮಿಕ ಫಲಿತಾಂಶಕ್ಕೆ ಹೊಂದಿಕೆಯಾಗುತ್ತವೆ."))
@@ -629,16 +653,30 @@ def render_scan_result(result, user=None):
 
         secondary_label = tx("Read in ಕನ್ನಡ", "Read in English")
         with st.expander(secondary_label):
-            sec_summary = diagnosis["summary_en"] if is_kn else diagnosis["summary_kn"]
-            sec_signs = diagnosis["visible_signs_en"] if is_kn else diagnosis["visible_signs_kn"]
-            sec_steps = diagnosis["safe_next_steps_en"] if is_kn else diagnosis["safe_next_steps_kn"]
-            sec_esc = diagnosis["escalation_guidance_en"] if is_kn else diagnosis["escalation_guidance_kn"]
-            st.write(sec_summary)
-            for item in sec_signs:
-                st.markdown(f"- {item}")
-            for item in sec_steps:
-                st.markdown(f"- {item}")
-            st.write(sec_esc)
+            sec_summary = diagnosis.get(f"summary_{secondary_suffix}", "")
+            if not sec_summary:
+                if st.button(tx("🌐 Translate to ಕನ್ನಡ", "🌐 Translate to English"), key="translate_diag_btn"):
+                    if check_gemini_rate_limit():
+                        try:
+                            with st.spinner(tx("Translating…", "ಅನುವಾದಿಸಲಾಗುತ್ತಿದೆ…")):
+                                updated = gemini_features.translate_diagnosis_fields(
+                                    key,
+                                    diagnosis,
+                                    to_language=secondary_lang,
+                                    model_name=setting("GEMINI_MODEL", gemini_features.FAST_MODEL),
+                                )
+                            st.session_state.scan_diagnosis = updated
+                            _persist_scan_update(user, result, diagnosis=updated)
+                            st.rerun()
+                        except Exception:
+                            st.error(tx("Translation is currently unavailable.", "ಅನುವಾದ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
+            else:
+                st.write(sec_summary)
+                for item in diagnosis.get(f"visible_signs_{secondary_suffix}", []):
+                    st.markdown(f"- {item}")
+                for item in diagnosis.get(f"safe_next_steps_{secondary_suffix}", []):
+                    st.markdown(f"- {item}")
+                st.write(diagnosis.get(f"escalation_guidance_{secondary_suffix}", ""))
 
         spoken_text = " ".join([primary_summary, *primary_steps, primary_escalation])
         render_tts_player(
@@ -746,13 +784,14 @@ def page_scan(user):
                 ):
                     try:
                         with st.spinner(tx("Crop outside the 5 local classes—running Gemini extended screening…", "ಸ್ಥಳೀಯ 5 ಬೆಳೆಗಳ ಹೊರಗಿನ ಬೆಳೆ—Gemini ವಿಸ್ತೃತ ಪರಿಶೀಲನೆ ನಡೆಯುತ್ತಿದೆ…")):
-                            ext_report = gemini_features.diagnose_general_crop(
+                            diag_dict = gemini_features.diagnose_crop_fast(
                                 api_key,
                                 photo_bytes,
+                                language=st.session_state.get("language", "English"),
                                 triage=triage_data,
-                                model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                                model_name=setting("GEMINI_MODEL", gemini_features.FAST_MODEL),
+                                extended=True,
                             )
-                        diag_dict = ext_report.model_dump()
                         result = {
                             "mode": "gemini_extended",
                             "crop": "other",
@@ -890,7 +929,8 @@ def page_market(user):
                             language=st.session_state.get("language", "English"),
                             location=market_place,
                             crop=CROPS[market_crop]["name"],
-                            model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                            model_name=setting("GEMINI_MODEL", gemini_features.FAST_MODEL),
+                            use_search=True,
                         )
                         st.session_state.market_live_audio = None
                 except Exception:
@@ -988,7 +1028,8 @@ def page_learn():
                                 language=st.session_state.get("language", "English"),
                                 location=alert_region,
                                 crop=crop_label,
-                                model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+                                model_name=setting("GEMINI_MODEL", gemini_features.FAST_MODEL),
+                                use_search=True,
                             )
                     except Exception:
                         st.error(tx("Live alert search is currently unavailable.", "ನೇರ ಎಚ್ಚರಿಕೆ ಹುಡುಕಾಟ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
@@ -1040,6 +1081,12 @@ def page_advisor():
             st.session_state.advisor_voice_draft = ""
             st.rerun()
 
+    force_search = st.checkbox(
+        tx("Always search live web (auto-enabled for prices & weather)", "ಪ್ರತಿ ಪ್ರಶ್ನೆಗೆ Google Search ಬಳಸಿ (ದರ ಮತ್ತು ಹವಾಮಾನಕ್ಕೆ ಸ್ವಯಂಚಾಲಿತ)"),
+        value=False,
+        key="advisor_force_search",
+    )
+
     starters = [
         tx("Today's mandi rates in Karnataka", "ಕರ್ನಾಟಕದ ಇಂದಿನ ಮಾರುಕಟ್ಟೆ ದರ"),
         tx("Arecanut Koleroga monsoon precautions", "ಅಡಿಕೆ ಕೊಳೆರೋಗ ಮುಂಜಾಗ್ರತಾ ಕ್ರಮಗಳು"),
@@ -1076,28 +1123,40 @@ def page_advisor():
     active_prompt = chosen_prompt or typed_prompt
 
     if active_prompt and check_gemini_rate_limit():
+        with st.chat_message("user"):
+            st.markdown(active_prompt)
         try:
             crop_label = "All" if advisor_crop == "All" else CROPS[advisor_crop]["name"]
-            with st.spinner(tx("Consulting Gemini Advisor with Google Search…", "Google Search ಸಹಾಯದಿಂದ ಸಲಹೆ ಪಡೆಯಲಾಗುತ್ತಿದೆ…")):
-                reply = gemini_features.ask_field_advisor(
-                    key,
-                    active_prompt,
-                    language=st.session_state.get("language", "English"),
-                    location=advisor_location,
-                    crop=crop_label,
-                    previous_interaction_id=st.session_state.get("advisor_interaction_id"),
-                    model_name=setting("GEMINI_MODEL", gemini_features.DEFAULT_MODEL),
+            stream_meta = {}
+            with st.chat_message("assistant"):
+                streamed_text = st.write_stream(
+                    gemini_features.stream_field_advisor(
+                        key,
+                        active_prompt,
+                        language=st.session_state.get("language", "English"),
+                        location=advisor_location,
+                        crop=crop_label,
+                        previous_interaction_id=st.session_state.get("advisor_interaction_id"),
+                        model_name=setting("GEMINI_MODEL", gemini_features.FAST_MODEL),
+                        use_search=True if force_search else None,
+                        meta_out=stream_meta,
+                    )
                 )
-            st.session_state.advisor_interaction_id = reply.get("interaction_id")
+                final_text = (stream_meta.get("text") or (streamed_text if isinstance(streamed_text, str) else "")).strip()
+                render_citations(stream_meta.get("citations"), stream_meta.get("search_queries"))
+
+            if not final_text:
+                raise ValueError("Empty streamed advisor response.")
+
+            st.session_state.advisor_interaction_id = stream_meta.get("interaction_id")
             st.session_state.advisor_latest_audio = None
             st.session_state.advisor_messages.append({"role": "user", "content": active_prompt})
             st.session_state.advisor_messages.append({
                 "role": "assistant",
-                "content": reply["text"],
-                "citations": reply.get("citations", []),
-                "search_queries": reply.get("search_queries", []),
+                "content": final_text,
+                "citations": stream_meta.get("citations", []),
+                "search_queries": stream_meta.get("search_queries", []),
             })
-            st.rerun()
         except Exception:
             st.error(tx("The Field Advisor is unavailable right now. Please try again.", "ಕೃಷಿ ಸಲಹೆಗಾರ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
 
