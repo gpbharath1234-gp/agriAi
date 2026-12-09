@@ -20,7 +20,8 @@ from pydantic import BaseModel, Field
 
 DEFAULT_MODEL = "gemini-4-hydrogen"
 FAST_MODEL = "gemini-3.5-flash-lite"
-FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash")
+FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite")
+_WORKING_MODEL_BY_KEY: dict[int, str] = {}
 DECISION_MODEL = "gemini-decision-1"
 TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
 TTS_MODEL = "gemini-3.8-flash-tts"
@@ -101,9 +102,10 @@ def fast_generation_config(model_name: str, *, max_output_tokens: int | None = N
     return config
 
 
-def _candidate_models(preferred: str) -> list[str]:
+def _candidate_models(preferred: str, api_key: str | None = None) -> list[str]:
     ordered: list[str] = []
-    for m in (preferred, *FALLBACK_MODELS):
+    cached = _WORKING_MODEL_BY_KEY.get(hash(api_key)) if api_key else None
+    for m in (cached, preferred, *FALLBACK_MODELS):
         if m and m not in ordered:
             ordered.append(m)
     return ordered
@@ -112,6 +114,11 @@ def _candidate_models(preferred: str) -> list[str]:
 def _is_auth_error(exc: Exception) -> bool:
     msg = str(exc).lower()
     return any(tok in msg for tok in ("api_key_invalid", "invalid api key", "api key not valid", "401", "403", "permission_denied"))
+
+
+def _is_model_unavailable_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "404" in msg or "not found" in msg or "does not exist" in msg
 
 
 def format_user_error(exc: Exception) -> str:
@@ -133,12 +140,13 @@ def _create_with_fallback(
     base_kwargs: dict[str, Any],
     *,
     allow_no_search: bool = True,
+    api_key: str | None = None,
 ) -> Any:
     """Execute client.interactions.create with graceful fallback across models and options."""
     preferred = base_kwargs.get("model", FAST_MODEL)
     last_exc: Exception | None = None
 
-    for model_id in _candidate_models(preferred):
+    for model_id in _candidate_models(preferred, api_key=api_key):
         attempt_kwargs = dict(base_kwargs)
         attempt_kwargs["model"] = model_id
         if "generation_config" in attempt_kwargs:
@@ -165,11 +173,16 @@ def _create_with_fallback(
 
         for variant in variants:
             try:
-                return client.interactions.create(**variant)
+                res = client.interactions.create(**variant)
+                if api_key:
+                    _WORKING_MODEL_BY_KEY[hash(api_key)] = model_id
+                return res
             except Exception as exc:
                 last_exc = exc
                 if _is_auth_error(exc):
                     raise
+                if _is_model_unavailable_error(exc):
+                    break
 
     if last_exc is not None:
         raise last_exc
@@ -178,6 +191,7 @@ def _create_with_fallback(
 
 def check_gemini_connection(api_key: str) -> dict[str, Any]:
     """Quick connectivity check for Settings diagnostics."""
+    _WORKING_MODEL_BY_KEY.pop(hash(api_key), None)
     client = make_client(api_key)
     response = _create_with_fallback(
         client,
@@ -187,8 +201,10 @@ def check_gemini_connection(api_key: str) -> dict[str, Any]:
             "generation_config": fast_generation_config(FAST_MODEL),
         },
         allow_no_search=False,
+        api_key=api_key,
     )
-    return {"ok": True, "reply": (_attr(response, "output_text", "") or "OK").strip()}
+    used_model = _WORKING_MODEL_BY_KEY.get(hash(api_key), FAST_MODEL)
+    return {"ok": True, "model": used_model, "reply": (_attr(response, "output_text", "") or "OK").strip()}
 
 
 def should_use_google_search(question: str) -> bool:
@@ -353,6 +369,7 @@ def _run_structured_diagnosis(
             "generation_config": fast_generation_config(resolved),
         },
         allow_no_search=False,
+        api_key=api_key,
     )
     raw_json = (_attr(response, "output_text", "") or "").strip()
     if not raw_json:
@@ -408,6 +425,7 @@ def diagnose_crop_fast(
             "generation_config": fast_generation_config(resolved),
         },
         allow_no_search=False,
+        api_key=api_key,
     )
     raw_json = (_attr(response, "output_text", "") or "").strip()
     if not raw_json:
@@ -459,6 +477,7 @@ def translate_diagnosis_fields(
             "generation_config": fast_generation_config(resolved),
         },
         allow_no_search=False,
+        api_key=api_key,
     )
     raw_json = (_attr(response, "output_text", "") or "").strip()
     if not raw_json:
@@ -695,7 +714,7 @@ def ask_field_advisor(
         stream=False,
     )
     client = make_client(api_key)
-    response = _create_with_fallback(client, kwargs, allow_no_search=True)
+    response = _create_with_fallback(client, kwargs, allow_no_search=True, api_key=api_key)
     text = (_attr(response, "output_text", "") or "").strip()
     if not text:
         raise ValueError("The advisor returned an empty response.")
@@ -741,7 +760,7 @@ def stream_field_advisor(
     citations: list[dict[str, str]] = []
 
     try:
-        stream = _create_with_fallback(client, kwargs, allow_no_search=True)
+        stream = _create_with_fallback(client, kwargs, allow_no_search=True, api_key=api_key)
         for event in stream:
             ev_type = _attr(event, "event_type", "")
             if ev_type == "interaction.created":
@@ -771,7 +790,7 @@ def stream_field_advisor(
         # Non-streaming fallback across fallback models/options if stream failed before any text
         non_stream_kwargs = dict(kwargs)
         non_stream_kwargs.pop("stream", None)
-        response = _create_with_fallback(client, non_stream_kwargs, allow_no_search=True)
+        response = _create_with_fallback(client, non_stream_kwargs, allow_no_search=True, api_key=api_key)
         text = (_attr(response, "output_text", "") or "").strip()
         if not text:
             raise

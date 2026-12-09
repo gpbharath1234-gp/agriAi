@@ -63,6 +63,9 @@ def _make_sample_png_bytes() -> bytes:
 
 
 class GeminiFeaturesTestCase(unittest.TestCase):
+    def setUp(self):
+        gemini_features._WORKING_MODEL_BY_KEY.clear()
+
     def test_resolve_model_replaces_deprecated_models(self):
         self.assertEqual(gemini_features.resolve_model(None), "gemini-4-hydrogen")
         self.assertEqual(gemini_features.resolve_model(""), "gemini-4-hydrogen")

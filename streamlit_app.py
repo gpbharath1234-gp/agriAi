@@ -334,6 +334,7 @@ def apply_design_system():
     [data-testid="stSidebar"] [data-baseweb="select"] > div{background:#fffefa!important}
     [data-testid="stSidebar"] [data-baseweb="select"] *{color:var(--forest)!important}
     [data-testid="stSidebar"] button{background:#fffefa!important;color:var(--forest)!important;border-color:#fffefa!important}
+    [data-testid="stSidebar"] button *{color:var(--forest)!important}
     [data-testid="stSidebar"] [role="combobox"]{background:#fffefa!important;color:var(--forest)!important}
     [data-testid="stSidebar"] [role="combobox"] *{color:var(--forest)!important}
     div[data-testid="stFormSubmitButton"] button,button[kind="primary"]{background:var(--forest);color:white;border:1px solid var(--forest);border-radius:999px;font-weight:700;min-height:2.8rem}
@@ -1186,7 +1187,7 @@ def page_settings(user):
         if st.button(tx("🔌 Test Gemini API connection", "🔌 Gemini API ಸಂಪರ್ಕ ಪರೀಕ್ಷಿಸಿ"), key="test_gemini_btn"):
             try:
                 res = gemini_features.check_gemini_connection(gemini_key)
-                st.success(tx(f"Gemini API connected ({res['reply']}).", f"Gemini API ಸಂಪರ್ಕಗೊಂಡಿದೆ ({res['reply']})."))
+                st.success(tx(f"Gemini API connected ({res['model']} -> {res['reply']}).", f"Gemini API ಸಂಪರ್ಕಗೊಂಡಿದೆ ({res['model']} -> {res['reply']})."))
             except Exception as exc:
                 st.error(gemini_features.format_user_error(exc))
     else:
