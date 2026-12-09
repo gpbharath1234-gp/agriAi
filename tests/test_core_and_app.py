@@ -37,7 +37,8 @@ class CorePersistenceTestCase(unittest.TestCase):
         self.prev_db = os.environ.get("CROPGUARD_DB")
         self.prev_pg = os.environ.pop("DATABASE_URL", None)
         os.environ["CROPGUARD_DB"] = self.db_path
-        core.init_db()
+        core._INITIALIZED_DBS.clear()
+        core.init_db(force=True)
 
     def tearDown(self):
         if self.prev_db is not None:

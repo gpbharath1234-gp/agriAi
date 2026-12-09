@@ -41,10 +41,10 @@ for env_name in ("CROPGUARD_DB", "DATABASE_URL", "POSTGRES_URL"):
 @st.cache_resource
 def init_shared_resources():
     core.init_db()
-    return core.load_crop_model_and_labels()
+    return core.load_crop_labels()
 
 
-_crop_model, MODEL_LABELS = init_shared_resources()
+MODEL_LABELS = init_shared_resources()
 
 
 CROPS = {
@@ -326,7 +326,7 @@ def apply_design_system():
     @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Lora:wght@400;500;600;700&display=swap');
     :root{--paper:#f5f2eb;--forest:#233b2b;--sage:#626c5c;--pale:#ebede2;--lime:#dbed98}
     html{scroll-behavior:smooth}.stApp,[data-testid="stAppViewContainer"]{background:var(--paper);color:#1d2e22}
-    [data-testid="stHeader"]{background:rgba(245,242,235,.9)}.block-container{max-width:1220px;padding-top:1.4rem;padding-bottom:4rem}
+    [data-testid="stHeader"]{background:rgba(245,242,235,.9)}.block-container{max-width:1220px;padding-top:3.1rem;padding-bottom:4rem}
     h1,h2,h3,h4{color:var(--forest);font-family:Lora,Georgia,serif!important;letter-spacing:-.025em}
     p,label,span,li,input,textarea,button{font-family:'DM Sans',Arial,sans-serif}
     [data-testid="stSidebar"]{background:var(--forest)}[data-testid="stSidebar"] *{color:#f5f3eb}
@@ -1187,7 +1187,9 @@ def page_settings(user):
         if st.button(tx("🔌 Test Gemini API connection", "🔌 Gemini API ಸಂಪರ್ಕ ಪರೀಕ್ಷಿಸಿ"), key="test_gemini_btn"):
             try:
                 res = gemini_features.check_gemini_connection(gemini_key)
-                st.success(tx(f"Gemini API connected ({res['model']} -> {res['reply']}).", f"Gemini API ಸಂಪರ್ಕಗೊಂಡಿದೆ ({res['model']} -> {res['reply']})."))
+                model_used = res.get("model", "Gemini")
+                reply_txt = res.get("reply", "OK")
+                st.success(tx(f"Gemini API connected ({model_used} -> {reply_txt}).", f"Gemini API ಸಂಪರ್ಕಗೊಂಡಿದೆ ({model_used} -> {reply_txt})."))
             except Exception as exc:
                 st.error(gemini_features.format_user_error(exc))
     else:

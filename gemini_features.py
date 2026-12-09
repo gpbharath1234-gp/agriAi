@@ -665,8 +665,8 @@ def _build_advisor_kwargs(
     enable_search = should_use_google_search(clean_question) if use_search is None else bool(use_search)
 
     system_instruction = (
-        "You are AgriAI Field Advisor, a practical agricultural assistant for growers. "
-        f"Respond clearly in {target_lang} using short bullet points (keep answers concise and actionable). "
+        "You are AgriAI Field Advisor, a concise agricultural assistant for growers. "
+        f"Respond in {target_lang} in 3 to 5 short bullet points (keep answers under 90 words unless asked for full detail). "
         "Cite uncertainty when local market rates vary, and remind growers to verify chemical treatments with a local KVK or agricultural officer."
     )
     context_bits = []

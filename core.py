@@ -67,8 +67,18 @@ def _ph(pg: bool, count: int = 1) -> str:
     return ", ".join(token for _ in range(count))
 
 
-def init_db() -> None:
-    """Create required tables if they do not already exist."""
+_INITIALIZED_DBS: set[str] = set()
+
+
+def _db_cache_key() -> str:
+    return f"pg:{_database_url()}" if is_postgres() else f"sqlite:{sqlite_db_path()}"
+
+
+def init_db(*, force: bool = False) -> None:
+    """Create required tables once per database target if they do not already exist."""
+    cache_key = _db_cache_key()
+    if not force and cache_key in _INITIALIZED_DBS:
+        return
     conn, pg = _connect()
     try:
         pk = "SERIAL PRIMARY KEY" if pg else "INTEGER PRIMARY KEY"
@@ -104,6 +114,7 @@ def init_db() -> None:
             )"""
         )
         conn.commit()
+        _INITIALIZED_DBS.add(cache_key)
     finally:
         conn.close()
 
@@ -369,6 +380,16 @@ def list_user_scans(user_id: int, limit: int = 20) -> list[dict[str, Any]]:
 
 
 @functools.lru_cache(maxsize=1)
+def load_crop_labels() -> list[str]:
+    """Load ordered disease labels quickly without importing TensorFlow."""
+    with open(os.path.join(BASE, "cropguard_labels.json"), encoding="utf-8") as f:
+        labels = json.load(f)
+    if not isinstance(labels, list) or not labels or not all(isinstance(x, str) for x in labels):
+        raise RuntimeError("cropguard_labels.json must be a non-empty JSON list of class names.")
+    return labels
+
+
+@functools.lru_cache(maxsize=1)
 def load_crop_model_and_labels():
     """Load the TensorFlow disease model and ordered class labels once per process."""
     import tensorflow as tf
@@ -376,10 +397,7 @@ def load_crop_model_and_labels():
     tf.config.threading.set_intra_op_parallelism_threads(1)
     tf.config.threading.set_inter_op_parallelism_threads(1)
     model = tf.keras.models.load_model(os.path.join(BASE, "cropguard_full.keras"))
-    with open(os.path.join(BASE, "cropguard_labels.json"), encoding="utf-8") as f:
-        labels = json.load(f)
-    if not isinstance(labels, list) or not labels or not all(isinstance(x, str) for x in labels):
-        raise RuntimeError("cropguard_labels.json must be a non-empty JSON list of class names.")
+    labels = load_crop_labels()
     try:
         output_count = int(model.output_shape[-1])
     except Exception:
