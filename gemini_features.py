@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 DEFAULT_MODEL = "gemini-4-hydrogen"
 FAST_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash")
 DECISION_MODEL = "gemini-decision-1"
 TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
 TTS_MODEL = "gemini-3.8-flash-tts"
@@ -98,6 +99,96 @@ def fast_generation_config(model_name: str, *, max_output_tokens: int | None = N
     if max_output_tokens is not None:
         config["max_output_tokens"] = max_output_tokens
     return config
+
+
+def _candidate_models(preferred: str) -> list[str]:
+    ordered: list[str] = []
+    for m in (preferred, *FALLBACK_MODELS):
+        if m and m not in ordered:
+            ordered.append(m)
+    return ordered
+
+
+def _is_auth_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("api_key_invalid", "invalid api key", "api key not valid", "401", "403", "permission_denied"))
+
+
+def format_user_error(exc: Exception) -> str:
+    """Return a concise, secret-safe error summary for UI diagnostics."""
+    msg = str(exc).strip()
+    lower = msg.lower()
+    if any(tok in lower for tok in ("api_key_invalid", "invalid api key", "api key not valid")):
+        return "GEMINI_API_KEY appears invalid. Update it in Streamlit Secrets or .streamlit/secrets.toml."
+    if "429" in lower or "resource_exhausted" in lower or "quota" in lower:
+        return "Gemini API rate limit or quota exceeded (429). Please wait a minute or check Google AI Studio quota."
+    if "401" in lower or "403" in lower or "permission_denied" in lower:
+        return "Gemini API permission denied (401/403). Check your GEMINI_API_KEY and billing/tier access."
+    short = msg.splitlines()[0][:180] if msg else type(exc).__name__
+    return f"{type(exc).__name__}: {short}"
+
+
+def _create_with_fallback(
+    client: Any,
+    base_kwargs: dict[str, Any],
+    *,
+    allow_no_search: bool = True,
+) -> Any:
+    """Execute client.interactions.create with graceful fallback across models and options."""
+    preferred = base_kwargs.get("model", FAST_MODEL)
+    last_exc: Exception | None = None
+
+    for model_id in _candidate_models(preferred):
+        attempt_kwargs = dict(base_kwargs)
+        attempt_kwargs["model"] = model_id
+        if "generation_config" in attempt_kwargs:
+            attempt_kwargs["generation_config"] = fast_generation_config(
+                model_id,
+                max_output_tokens=attempt_kwargs["generation_config"].get("max_output_tokens"),
+            )
+
+        variants = [attempt_kwargs]
+        if "previous_interaction_id" in attempt_kwargs:
+            no_prev = dict(attempt_kwargs)
+            no_prev.pop("previous_interaction_id", None)
+            variants.append(no_prev)
+        if allow_no_search and "tools" in attempt_kwargs:
+            no_tools = dict(attempt_kwargs)
+            no_tools.pop("tools", None)
+            no_tools.pop("previous_interaction_id", None)
+            variants.append(no_tools)
+        if "generation_config" in attempt_kwargs:
+            no_cfg = dict(attempt_kwargs)
+            no_cfg.pop("generation_config", None)
+            no_cfg.pop("previous_interaction_id", None)
+            variants.append(no_cfg)
+
+        for variant in variants:
+            try:
+                return client.interactions.create(**variant)
+            except Exception as exc:
+                last_exc = exc
+                if _is_auth_error(exc):
+                    raise
+
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("Gemini interaction failed.")
+
+
+def check_gemini_connection(api_key: str) -> dict[str, Any]:
+    """Quick connectivity check for Settings diagnostics."""
+    client = make_client(api_key)
+    response = _create_with_fallback(
+        client,
+        {
+            "model": FAST_MODEL,
+            "input": "Reply with OK.",
+            "generation_config": fast_generation_config(FAST_MODEL),
+        },
+        allow_no_search=False,
+    )
+    return {"ok": True, "reply": (_attr(response, "output_text", "") or "OK").strip()}
 
 
 def should_use_google_search(question: str) -> bool:
@@ -246,18 +337,22 @@ def _run_structured_diagnosis(
     image_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
     resolved = resolve_model(model_name)
     client = make_client(api_key)
-    response = client.interactions.create(
-        model=resolved,
-        input=[
-            {"type": "text", "text": prompt},
-            {"type": "image", "data": image_b64, "mime_type": "image/jpeg"},
-        ],
-        response_format={
-            "type": "text",
-            "mime_type": "application/json",
-            "schema": CropDiagnosisReport.model_json_schema(),
+    response = _create_with_fallback(
+        client,
+        {
+            "model": resolved,
+            "input": [
+                {"type": "text", "text": prompt},
+                {"type": "image", "data": image_b64, "mime_type": "image/jpeg"},
+            ],
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": CropDiagnosisReport.model_json_schema(),
+            },
+            "generation_config": fast_generation_config(resolved),
         },
-        generation_config=fast_generation_config(resolved, max_output_tokens=700),
+        allow_no_search=False,
     )
     raw_json = (_attr(response, "output_text", "") or "").strip()
     if not raw_json:
@@ -297,18 +392,22 @@ def diagnose_crop_fast(
     image_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
     resolved = resolve_model(model_name, default=FAST_MODEL)
     client = make_client(api_key)
-    response = client.interactions.create(
-        model=resolved,
-        input=[
-            {"type": "text", "text": prompt},
-            {"type": "image", "data": image_b64, "mime_type": "image/jpeg"},
-        ],
-        response_format={
-            "type": "text",
-            "mime_type": "application/json",
-            "schema": SingleLanguageDiagnosisReport.model_json_schema(),
+    response = _create_with_fallback(
+        client,
+        {
+            "model": resolved,
+            "input": [
+                {"type": "text", "text": prompt},
+                {"type": "image", "data": image_b64, "mime_type": "image/jpeg"},
+            ],
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": SingleLanguageDiagnosisReport.model_json_schema(),
+            },
+            "generation_config": fast_generation_config(resolved),
         },
-        generation_config=fast_generation_config(resolved, max_output_tokens=450),
+        allow_no_search=False,
     )
     raw_json = (_attr(response, "output_text", "") or "").strip()
     if not raw_json:
@@ -347,15 +446,19 @@ def translate_diagnosis_fields(
     target_label = "natural Kannada (ಕನ್ನಡ)" if to_language == "ಕನ್ನಡ" else "plain English"
     resolved = resolve_model(model_name, default=FAST_MODEL)
     client = make_client(api_key)
-    response = client.interactions.create(
-        model=resolved,
-        input=f"Translate this agricultural screening JSON accurately into {target_label}:\n{src}",
-        response_format={
-            "type": "text",
-            "mime_type": "application/json",
-            "schema": SingleLanguageDiagnosisReport.model_json_schema(),
+    response = _create_with_fallback(
+        client,
+        {
+            "model": resolved,
+            "input": f"Translate this agricultural screening JSON accurately into {target_label}:\n{src}",
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": SingleLanguageDiagnosisReport.model_json_schema(),
+            },
+            "generation_config": fast_generation_config(resolved),
         },
-        generation_config=fast_generation_config(resolved, max_output_tokens=450),
+        allow_no_search=False,
     )
     raw_json = (_attr(response, "output_text", "") or "").strip()
     if not raw_json:
@@ -558,7 +661,7 @@ def _build_advisor_kwargs(
         "model": resolved,
         "input": prompt,
         "system_instruction": system_instruction,
-        "generation_config": fast_generation_config(resolved, max_output_tokens=650),
+        "generation_config": fast_generation_config(resolved),
     }
     if enable_search:
         kwargs["tools"] = [{"type": "google_search"}]
@@ -592,7 +695,7 @@ def ask_field_advisor(
         stream=False,
     )
     client = make_client(api_key)
-    response = client.interactions.create(**kwargs)
+    response = _create_with_fallback(client, kwargs, allow_no_search=True)
     text = (_attr(response, "output_text", "") or "").strip()
     if not text:
         raise ValueError("The advisor returned an empty response.")
@@ -618,7 +721,7 @@ def stream_field_advisor(
     use_search: bool | None = None,
     meta_out: dict[str, Any] | None = None,
 ):
-    """Stream text chunks from AgriAI Field Advisor and populate meta_out on completion."""
+    """Stream text chunks from AgriAI Field Advisor, falling back gracefully on model/stream errors."""
     kwargs, enable_search = _build_advisor_kwargs(
         question,
         language=language,
@@ -630,36 +733,54 @@ def stream_field_advisor(
         stream=True,
     )
     client = make_client(api_key)
-    stream = client.interactions.create(**kwargs)
 
     interaction_id = None
     used_google_search_step = False
     queries: list[str] = []
     full_chunks: list[str] = []
-
-    for event in stream:
-        ev_type = _attr(event, "event_type", "")
-        if ev_type == "interaction.created":
-            interaction = _attr(event, "interaction", None)
-            interaction_id = _attr(interaction, "id", interaction_id)
-        elif ev_type == "step.start":
-            step = _attr(event, "step", None)
-            if _attr(step, "type", "") == "google_search_call":
-                used_google_search_step = True
-                args = _attr(step, "arguments", {}) or {}
-                for query in _attr(args, "queries", []) or []:
-                    if isinstance(query, str) and query not in queries:
-                        queries.append(query)
-        elif ev_type == "step.delta":
-            delta = _attr(event, "delta", None)
-            if _attr(delta, "type", "") == "text":
-                chunk = _attr(delta, "text", "") or ""
-                if chunk:
-                    full_chunks.append(chunk)
-                    yield chunk
-
     citations: list[dict[str, str]] = []
-    if used_google_search_step and interaction_id:
+
+    try:
+        stream = _create_with_fallback(client, kwargs, allow_no_search=True)
+        for event in stream:
+            ev_type = _attr(event, "event_type", "")
+            if ev_type == "interaction.created":
+                interaction = _attr(event, "interaction", None)
+                interaction_id = _attr(interaction, "id", interaction_id)
+            elif ev_type == "step.start":
+                step = _attr(event, "step", None)
+                if _attr(step, "type", "") == "google_search_call":
+                    used_google_search_step = True
+                    args = _attr(step, "arguments", {}) or {}
+                    for query in _attr(args, "queries", []) or []:
+                        if isinstance(query, str) and query not in queries:
+                            queries.append(query)
+            elif ev_type == "step.delta":
+                delta = _attr(event, "delta", None)
+                if _attr(delta, "type", "") == "text":
+                    chunk = _attr(delta, "text", "") or ""
+                    if chunk:
+                        full_chunks.append(chunk)
+                        yield chunk
+            elif ev_type == "error":
+                err_obj = _attr(event, "error", None)
+                raise RuntimeError(_attr(err_obj, "message", "Streaming interaction error"))
+    except Exception as exc:
+        if _is_auth_error(exc) or full_chunks:
+            raise
+        # Non-streaming fallback across fallback models/options if stream failed before any text
+        non_stream_kwargs = dict(kwargs)
+        non_stream_kwargs.pop("stream", None)
+        response = _create_with_fallback(client, non_stream_kwargs, allow_no_search=True)
+        text = (_attr(response, "output_text", "") or "").strip()
+        if not text:
+            raise
+        interaction_id = _attr(response, "id", None)
+        citations, queries = _extract_grounding_metadata(response)
+        full_chunks.append(text)
+        yield text
+
+    if used_google_search_step and interaction_id and not citations:
         try:
             completed = client.interactions.get(interaction_id)
             citations, fetched_queries = _extract_grounding_metadata(completed)

@@ -189,8 +189,8 @@ def render_voice_capture(key_prefix, api_key, target_state_key, *, label=None):
                     )
                 st.session_state[target_state_key] = transcript
                 st.success(tx("Voice note transcribed.", "ಧ್ವನಿ ಟಿಪ್ಪಣಿ ಪಠ್ಯವಾಗಿದೆ."))
-            except Exception:
-                st.error(tx("Could not transcribe that audio clip. Please try again.", "ಈ ಆಡಿಯೋ ಕ್ಲಿಪ್ ಅನ್ನು ಪಠ್ಯಕ್ಕೆ ಪರಿವರ್ತಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
+            except Exception as exc:
+                st.error(f"{tx('Could not transcribe that audio clip.', 'ಈ ಆಡಿಯೋ ಕ್ಲಿಪ್ ಅನ್ನು ಪಠ್ಯಕ್ಕೆ ಪರಿವರ್ತಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.')} ({gemini_features.format_user_error(exc)})")
 
 
 def render_tts_player(text_to_speak, button_label, state_key, api_key):
@@ -207,8 +207,8 @@ def render_tts_player(text_to_speak, button_label, state_key, api_key):
                         language=language,
                     )
                 st.session_state[state_key] = (cache_tag, wav_bytes)
-            except Exception:
-                st.error(tx("Voice playback is currently unavailable.", "ಧ್ವನಿ ಪ್ಲೇಬ್ಯಾಕ್ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
+            except Exception as exc:
+                st.error(f"{tx('Voice playback is currently unavailable.', 'ಧ್ವನಿ ಪ್ಲೇಬ್ಯಾಕ್ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ.')} ({gemini_features.format_user_error(exc)})")
     cached = st.session_state.get(state_key)
     if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == cache_tag and cached[1]:
         st.audio(cached[1], format="audio/wav")
@@ -556,8 +556,8 @@ def render_scan_result(result, user=None):
                         )
                     st.session_state.scan_triage = triage_data
                     _persist_scan_update(user, result, triage=triage_data, notes=field_notes)
-                except Exception:
-                    st.error(tx("Calibrated photo triage is currently unavailable.", "ಫೋಟೋ ತೀವ್ರತೆ ಪರೀಕ್ಷೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
+                except Exception as exc:
+                    st.error(f"{tx('Calibrated photo triage is currently unavailable.', 'ಫೋಟೋ ತೀವ್ರತೆ ಪರೀಕ್ಷೆ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ.')} ({gemini_features.format_user_error(exc)})")
 
     with col_diag:
         if st.button(tx("✨ AI diagnosis", "✨ AI ವಿಶ್ಲೇಷಣೆ ಪಡೆಯಿರಿ"), type="primary", key="explain_scan"):
@@ -593,8 +593,8 @@ def render_scan_result(result, user=None):
                     st.session_state.scan_diagnosis = diag_dict
                     st.session_state.scan_audio_bytes = None
                     _persist_scan_update(user, result, diagnosis=diag_dict, notes=field_notes)
-                except Exception:
-                    st.error(tx("The AI diagnosis service is unavailable. Please try again later.", "AI ವಿಶ್ಲೇಷಣೆ ಸೇವೆ ಈಗ ಲಭ್ಯವಿಲ್ಲ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
+                except Exception as exc:
+                    st.error(f"{tx('The AI diagnosis service is unavailable.', 'AI ವಿಶ್ಲೇಷಣೆ ಸೇವೆ ಈಗ ಲಭ್ಯವಿಲ್ಲ.')} ({gemini_features.format_user_error(exc)})")
 
     triage = st.session_state.get("scan_triage")
     if triage:
@@ -933,8 +933,8 @@ def page_market(user):
                             use_search=True,
                         )
                         st.session_state.market_live_audio = None
-                except Exception:
-                    st.error(tx("Live market search is currently unavailable.", "ನೇರ ಮಾರುಕಟ್ಟೆ ಹುಡುಕಾಟ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
+                except Exception as exc:
+                    st.error(f"{tx('Live market search is currently unavailable.', 'ನೇರ ಮಾರುಕಟ್ಟೆ ಹುಡುಕಾಟ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ.')} ({gemini_features.format_user_error(exc)})")
         live_brief = st.session_state.get("market_live_brief")
         if live_brief:
             st.info(live_brief["text"])
@@ -1031,8 +1031,8 @@ def page_learn():
                                 model_name=setting("GEMINI_MODEL", gemini_features.FAST_MODEL),
                                 use_search=True,
                             )
-                    except Exception:
-                        st.error(tx("Live alert search is currently unavailable.", "ನೇರ ಎಚ್ಚರಿಕೆ ಹುಡುಕಾಟ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ."))
+                    except Exception as exc:
+                        st.error(f"{tx('Live alert search is currently unavailable.', 'ನೇರ ಎಚ್ಚರಿಕೆ ಹುಡುಕಾಟ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ.')} ({gemini_features.format_user_error(exc)})")
             alerts_res = st.session_state.get("learn_live_alerts")
             if alerts_res:
                 st.info(alerts_res["text"])
@@ -1157,8 +1157,8 @@ def page_advisor():
                 "citations": stream_meta.get("citations", []),
                 "search_queries": stream_meta.get("search_queries", []),
             })
-        except Exception:
-            st.error(tx("The Field Advisor is unavailable right now. Please try again.", "ಕೃಷಿ ಸಲಹೆಗಾರ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."))
+        except Exception as exc:
+            st.error(f"{tx('The Field Advisor is unavailable right now.', 'ಕೃಷಿ ಸಲಹೆಗಾರ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ.')} ({gemini_features.format_user_error(exc)})")
 
     messages = st.session_state.get("advisor_messages", [])
     if messages and messages[-1]["role"] == "assistant":
@@ -1180,6 +1180,17 @@ def page_settings(user):
 
     storage_label = "PostgreSQL (persistent)" if core.is_postgres() else "SQLite (local file)"
     st.caption(f"{tx('Storage backend', 'ಡೇಟಾ ಸಂಗ್ರಹ')}: `{storage_label}`")
+
+    gemini_key = setting("GEMINI_API_KEY")
+    if gemini_key:
+        if st.button(tx("🔌 Test Gemini API connection", "🔌 Gemini API ಸಂಪರ್ಕ ಪರೀಕ್ಷಿಸಿ"), key="test_gemini_btn"):
+            try:
+                res = gemini_features.check_gemini_connection(gemini_key)
+                st.success(tx(f"Gemini API connected ({res['reply']}).", f"Gemini API ಸಂಪರ್ಕಗೊಂಡಿದೆ ({res['reply']})."))
+            except Exception as exc:
+                st.error(gemini_features.format_user_error(exc))
+    else:
+        render_gemini_missing_caption()
 
     if user.get("is_demo"):
         st.info(tx("You are viewing Demo mode. Create a free account to save scan history and profile settings.", "ನೀವು ಡೆಮೊ ಮೋಡ್‌ನಲ್ಲಿದ್ದೀರಿ. ಪರಿಶೀಲನೆ ಇತಿಹಾಸ ಮತ್ತು ಪ್ರೊಫೈಲ್ ಉಳಿಸಲು ಉಚಿತ ಖಾತೆ ತೆರೆಯಿರಿ."))

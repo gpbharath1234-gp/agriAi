@@ -285,6 +285,26 @@ class GeminiFeaturesTestCase(unittest.TestCase):
             self.assertEqual(translated["summary_kn"], kn_payload["summary"])
             self.assertEqual(translated["summary_en"], "Spots align with early blight.")
 
+    def test_fallback_retries_next_model_and_formats_errors(self):
+        mock_client = MagicMock()
+        mock_client.interactions.create.side_effect = [
+            RuntimeError("404 model not found"),
+            RuntimeError("400 bad previous_interaction_id"),
+            RuntimeError("400 google_search unavailable"),
+            RuntimeError("400 thinking_level unsupported"),
+            SimpleNamespace(id="ok_1", output_text="Recovered reply", steps=[]),
+        ]
+        with patch.object(gemini_features, "make_client", return_value=mock_client):
+            res = gemini_features.ask_field_advisor(
+                "test-key",
+                "Today's tomato rate?",
+                previous_interaction_id="expired_id",
+            )
+        self.assertEqual(res["text"], "Recovered reply")
+        self.assertEqual(mock_client.interactions.create.call_count, 5)
+        self.assertIn("GEMINI_API_KEY", gemini_features.format_user_error(RuntimeError("API_KEY_INVALID")))
+        self.assertIn("429", gemini_features.format_user_error(RuntimeError("429 RESOURCE_EXHAUSTED")))
+
 
 if __name__ == "__main__":
     unittest.main()
